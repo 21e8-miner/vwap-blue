@@ -1,0 +1,498 @@
+{
+ "method": "\nstop_clock_check.py \u2014 the stop buffer on a variance clock, replayed paired with the engine's on the same bars.\n\nWhy: band_scaling_check.py found regular-hours equity returns are a random walk with a U-shaped volatility\ncurve. Both stops (the gap fade's blue \u00b1 atr_mult \u00d7 ATR \u00d7 adapt and the reclaim's extreme \u00b1 atr_mult \u00d7 ATR)\nuse ATR14 of the last 5-minute bars, which lags that curve: at 09:35 its window is mostly quiet premarket bars,\nat 10:30 it still carries the open's ranges, so the same trade gets a tight stop at the open and a loose one\nan hour later. The variant measures the buffer in variance time instead.\n\nClock ATR at bar e (pre-registered, one variant, nothing tuned):\n  * P[s]: the median true range as a share of the prior close for 5-minute slot s (pooled with slots s \u00b1 1)\n    over the prior sessions in the grade's own window (the replay hands the engine 8; at least 3 needed).\n    True ranges inside a day only: a day's first bar uses high \u2212 low, so the overnight gap stays out.\n  * L: today's level, Wilder ATR14 (the engine's recursion and 40-bar window) of TR_j / close_j-1 / P[s_j].\n  * clock ATR = L \u00d7 RMS(P over the next six slots, before 16:00) \u00d7 close_e: the noise the trade will sit in\n    over the next half hour at today's level. Without a profile (first sessions) it is the engine's ATR.\nOnly the two stop buffers read ATR (engine.py `st[\"atr\"]`), so the variant changes stops, and through them\nrisk, R, grade and stop-outs, nothing else.\n\nHarness as second_look_check.py: decision-time replay (next-bar fill + 2 bps, flat by 16:00, net of costs,\nsession-clustered), grade floor B so the fades are in; stats for all trades, reclaims (grade A) and fades, each\nwith the mirror control. The paired difference is taken on (ticker, session) pairs both arms traded.\n\n  python3 stop_clock_check.py --bars data/backtests/alpaca_5m_2y.pkl --out research/stop_clock_check_<date>.json\n",
+ "bars": "data/backtests/alpaca_5m_2y.pkl",
+ "tickers": [
+  "AAPL",
+  "MSFT",
+  "NVDA",
+  "AMZN",
+  "META",
+  "GOOGL",
+  "GOOG",
+  "TSLA",
+  "NFLX",
+  "AVGO",
+  "ORCL",
+  "CRM",
+  "ADBE",
+  "NOW",
+  "INTU",
+  "IBM",
+  "CSCO",
+  "AMD",
+  "SMCI",
+  "ARM",
+  "TSM",
+  "ASML",
+  "MU",
+  "INTC",
+  "QCOM",
+  "AMAT",
+  "LRCX",
+  "KLAC",
+  "MRVL",
+  "ADI",
+  "NXPI",
+  "ON",
+  "SWKS",
+  "MPWR",
+  "ENTG",
+  "GFS",
+  "STM",
+  "UMC",
+  "ASX",
+  "TER",
+  "COHR",
+  "TXN",
+  "CDNS",
+  "SNPS",
+  "ANET",
+  "PLTR",
+  "SNOW",
+  "PANW",
+  "CRWD",
+  "DDOG",
+  "NET",
+  "MDB",
+  "SHOP",
+  "UBER",
+  "ABNB",
+  "COIN",
+  "HOOD",
+  "RBLX",
+  "U",
+  "PATH",
+  "ZS",
+  "FTNT",
+  "OKTA",
+  "TEAM",
+  "WDAY",
+  "VEEV",
+  "TTD",
+  "ROKU",
+  "PINS",
+  "SNAP",
+  "TWLO",
+  "ZM",
+  "DOCU",
+  "BILL",
+  "AFRM",
+  "SOFI",
+  "UPST",
+  "AI",
+  "APP",
+  "TOST",
+  "DUOL",
+  "CELH",
+  "HIMS",
+  "OSCR",
+  "IONQ",
+  "RGTI",
+  "QUBT",
+  "F",
+  "GM",
+  "RIVN",
+  "LCID",
+  "RKLB",
+  "LUNR",
+  "ASTS",
+  "JOBY",
+  "ACHR"
+ ],
+ "start": null,
+ "params": {
+  "slot_m": 5,
+  "pool": 1,
+  "min_sessions": 3,
+  "fwd_slots": 6
+ },
+ "clock_over_engine_atr_by_half_hour": {
+  "09:30": {
+   "n": 1440,
+   "median": 1.553
+  },
+  "10:00": {
+   "n": 1440,
+   "median": 0.973
+  },
+  "10:30": {
+   "n": 1440,
+   "median": 0.83
+  },
+  "11:00": {
+   "n": 1440,
+   "median": 0.761
+  },
+  "11:30": {
+   "n": 1440,
+   "median": 0.725
+  },
+  "12:00": {
+   "n": 1440,
+   "median": 0.709
+  },
+  "12:30": {
+   "n": 1440,
+   "median": 0.707
+  },
+  "13:00": {
+   "n": 1440,
+   "median": 0.759
+  },
+  "13:30": {
+   "n": 1440,
+   "median": 0.852
+  },
+  "14:00": {
+   "n": 1440,
+   "median": 0.867
+  },
+  "14:30": {
+   "n": 1440,
+   "median": 0.981
+  },
+  "15:00": {
+   "n": 1440,
+   "median": 1.118
+  },
+  "15:30": {
+   "n": 1440,
+   "median": 1.583
+  }
+ },
+ "base": {
+  "all": {
+   "n": 27217,
+   "sessions": 500,
+   "mean": -0.4899,
+   "se": 0.0307,
+   "t": -15.96,
+   "verdict": "negative",
+   "mirror": -0.4748,
+   "mirror_se": 0.0295,
+   "pnl_pct": -0.1594,
+   "pnl_pct_se": 0.0113,
+   "gross_mean": -0.1429,
+   "gross_se": 0.0193,
+   "stop": 16591,
+   "target": 8487,
+   "risk_pct_median": 0.557
+  },
+  "mdrev": {
+   "n": 7370,
+   "sessions": 489,
+   "mean": -0.1115,
+   "se": 0.0123,
+   "t": -9.07,
+   "verdict": "negative",
+   "mirror": -0.0996,
+   "mirror_se": 0.0116,
+   "pnl_pct": -0.1115,
+   "pnl_pct_se": 0.0224,
+   "gross_mean": -0.0372,
+   "gross_se": 0.0121,
+   "stop": 1929,
+   "target": 3810,
+   "risk_pct_median": 1.437
+  },
+  "fades": {
+   "n": 19847,
+   "sessions": 499,
+   "mean": -0.6305,
+   "se": 0.041,
+   "t": -15.37,
+   "verdict": "negative",
+   "mirror": -0.6141,
+   "mirror_se": 0.0402,
+   "pnl_pct": -0.1773,
+   "pnl_pct_se": 0.0123,
+   "gross_mean": -0.1822,
+   "gross_se": 0.0257,
+   "stop": 14662,
+   "target": 4677,
+   "risk_pct_median": 0.413
+  },
+  "first_hour": {
+   "n": 24485,
+   "sessions": 500,
+   "mean": -0.5352,
+   "se": 0.0339,
+   "t": -15.78,
+   "verdict": "negative",
+   "mirror": -0.5137,
+   "mirror_se": 0.0328,
+   "pnl_pct": -0.1695,
+   "pnl_pct_se": 0.0119,
+   "gross_mean": -0.1585,
+   "gross_se": 0.0213,
+   "stop": 16093,
+   "target": 7166,
+   "risk_pct_median": 0.506
+  },
+  "after_first_hour": {
+   "n": 2732,
+   "sessions": 476,
+   "mean": -0.0841,
+   "se": 0.0169,
+   "t": -4.97,
+   "verdict": "negative",
+   "mirror": -0.1262,
+   "mirror_se": 0.0173,
+   "pnl_pct": -0.0696,
+   "pnl_pct_se": 0.0268,
+   "gross_mean": -0.0039,
+   "gross_se": 0.0166,
+   "stop": 498,
+   "target": 1321,
+   "risk_pct_median": 1.429
+  }
+ },
+ "clock": {
+  "all": {
+   "n": 27224,
+   "sessions": 500,
+   "mean": -0.4188,
+   "se": 0.0256,
+   "t": -16.39,
+   "verdict": "negative",
+   "mirror": -0.41,
+   "mirror_se": 0.0244,
+   "pnl_pct": -0.1586,
+   "pnl_pct_se": 0.0117,
+   "gross_mean": -0.134,
+   "gross_se": 0.0196,
+   "stop": 16201,
+   "target": 8753,
+   "risk_pct_median": 0.605
+  },
+  "mdrev": {
+   "n": 7374,
+   "sessions": 489,
+   "mean": -0.1068,
+   "se": 0.0121,
+   "t": -8.82,
+   "verdict": "negative",
+   "mirror": -0.101,
+   "mirror_se": 0.0114,
+   "pnl_pct": -0.1102,
+   "pnl_pct_se": 0.0227,
+   "gross_mean": -0.0345,
+   "gross_se": 0.0119,
+   "stop": 1861,
+   "target": 3845,
+   "risk_pct_median": 1.473
+  },
+  "fades": {
+   "n": 19850,
+   "sessions": 499,
+   "mean": -0.5346,
+   "se": 0.034,
+   "t": -15.75,
+   "verdict": "negative",
+   "mirror": -0.5247,
+   "mirror_se": 0.0334,
+   "pnl_pct": -0.1766,
+   "pnl_pct_se": 0.0128,
+   "gross_mean": -0.171,
+   "gross_se": 0.0261,
+   "stop": 14340,
+   "target": 4908,
+   "risk_pct_median": 0.444
+  },
+  "first_hour": {
+   "n": 24492,
+   "sessions": 500,
+   "mean": -0.4551,
+   "se": 0.0283,
+   "t": -16.09,
+   "verdict": "negative",
+   "mirror": -0.4412,
+   "mirror_se": 0.0272,
+   "pnl_pct": -0.1684,
+   "pnl_pct_se": 0.0123,
+   "gross_mean": -0.148,
+   "gross_se": 0.0216,
+   "stop": 15680,
+   "target": 7441,
+   "risk_pct_median": 0.552
+  },
+  "after_first_hour": {
+   "n": 2732,
+   "sessions": 476,
+   "mean": -0.0933,
+   "se": 0.0172,
+   "t": -5.42,
+   "verdict": "negative",
+   "mirror": -0.1301,
+   "mirror_se": 0.0178,
+   "pnl_pct": -0.0712,
+   "pnl_pct_se": 0.0266,
+   "gross_mean": -0.0087,
+   "gross_se": 0.0167,
+   "stop": 521,
+   "target": 1312,
+   "risk_pct_median": 1.406
+  }
+ },
+ "window": [
+  "2024-11-04",
+  "2026-11-02"
+ ],
+ "paired": {
+  "pairs": 27068,
+  "base_only": 149,
+  "clock_only": 156,
+  "base_only_r_sum": -1819.7,
+  "clock_only_r_sum": -339.7,
+  "all": {
+   "n": 27068,
+   "pnl_pct_diff": {
+    "n": 27068,
+    "clusters": 500,
+    "mean": 0.001,
+    "se": 0.0022,
+    "t": 0.45,
+    "ci90": [
+     -0.0026,
+     0.0046
+    ]
+   },
+   "r_net_diff": {
+    "n": 27068,
+    "clusters": 500,
+    "mean": 0.0168,
+    "se": 0.0192,
+    "t": 0.87,
+    "ci90": [
+     -0.0149,
+     0.0484
+    ]
+   },
+   "risk_ratio_q10_50_90": [
+    0.87,
+    1.001,
+    1.368
+   ]
+  },
+  "mdrev": {
+   "n": 7370,
+   "pnl_pct_diff": {
+    "n": 7370,
+    "clusters": 489,
+    "mean": 0.0007,
+    "se": 0.0021,
+    "t": 0.33,
+    "ci90": [
+     -0.0028,
+     0.0042
+    ]
+   },
+   "r_net_diff": {
+    "n": 7370,
+    "clusters": 489,
+    "mean": 0.0047,
+    "se": 0.0029,
+    "t": 1.6,
+    "ci90": [
+     -0.0001,
+     0.0095
+    ]
+   },
+   "risk_ratio_q10_50_90": [
+    0.979,
+    1.002,
+    1.122
+   ]
+  },
+  "fades": {
+   "n": 19698,
+   "pnl_pct_diff": {
+    "n": 19698,
+    "clusters": 499,
+    "mean": 0.0011,
+    "se": 0.0029,
+    "t": 0.38,
+    "ci90": [
+     -0.0037,
+     0.0059
+    ]
+   },
+   "r_net_diff": {
+    "n": 19698,
+    "clusters": 499,
+    "mean": 0.0213,
+    "se": 0.0264,
+    "t": 0.81,
+    "ci90": [
+     -0.0221,
+     0.0647
+    ]
+   },
+   "risk_ratio_q10_50_90": [
+    0.835,
+    1.0,
+    1.473
+   ]
+  },
+  "first_hour": {
+   "n": 24336,
+   "pnl_pct_diff": {
+    "n": 24336,
+    "clusters": 500,
+    "mean": 0.0013,
+    "se": 0.0024,
+    "t": 0.52,
+    "ci90": [
+     -0.0027,
+     0.0053
+    ]
+   },
+   "r_net_diff": {
+    "n": 24336,
+    "clusters": 500,
+    "mean": 0.0197,
+    "se": 0.0214,
+    "t": 0.92,
+    "ci90": [
+     -0.0155,
+     0.0549
+    ]
+   },
+   "risk_ratio_q10_50_90": [
+    0.863,
+    1.017,
+    1.405
+   ]
+  },
+  "after_first_hour": {
+   "n": 2732,
+   "pnl_pct_diff": {
+    "n": 2732,
+    "clusters": 476,
+    "mean": -0.0016,
+    "se": 0.0021,
+    "t": -0.76,
+    "ci90": [
+     -0.0049,
+     0.0018
+    ]
+   },
+   "r_net_diff": {
+    "n": 2732,
+    "clusters": 476,
+    "mean": -0.0092,
+    "se": 0.004,
+    "t": -2.27,
+    "ci90": [
+     -0.0159,
+     -0.0025
+    ]
+   },
+   "risk_ratio_q10_50_90": [
+    0.922,
+    0.987,
+    1.004
+   ]
+  }
+ }
+}
