@@ -97,6 +97,30 @@ class TestVertical(unittest.TestCase):
         self.assertIsNone(m.pick_vertical(chain, "long", 104.9, 110, "2026-10-01"), "nothing beyond the target: same strike")
         self.assertIsNone(m.pick_vertical(chain, "long", 100, 102, "2026-10-09"), "no expiry after the session")
 
+    def test_the_executable_exit_sells_at_the_bid_and_buys_back_at_the_ask(self):
+        import json, tempfile
+        def row(strike, iv, bid_iv=None, ask_iv=None):
+            return {"expiry_date": "2026-10-09", "dte": 8, "strike": strike, "call_ask_price": 3.0, "call_mid_price": 2.8,
+                    "call_bid_price": 2.6, "call_mid_iv": iv, "call_bid_iv": bid_iv, "call_ask_iv": ask_iv}
+        trade = {"grade": "A", "session": "2026-10-02", "ticker": "TICK", "side": "long", "entry": 100.0, "target": 104.0,
+                 "exit": 103.0, "r_net": 1.0, "pnl_pct_net": 3.0}
+        earlier = {**trade, "grade": "B", "session": "2026-10-01"}       # gives the replay its prior session
+        parsed = {"TICK": [{"d": "2026-10-01", "mins": 600, "c": 100.0}, {"d": "2026-10-02", "mins": 600, "c": 102.0}]}
+        first = {"TICK": {"2026-10-01": 0, "2026-10-02": 1}}
+        with tempfile.TemporaryDirectory() as d:
+            chain = [row(100, 30, 29, 31), row(105, 32, 31, 33)]
+            (Path(d) / "TICK_2026-10-01.json").write_text(json.dumps(chain))
+            out = m.vertical_study([earlier, trade], Path(d), parsed, first)
+            t = out["trades"][0]
+            self.assertLess(t["mark_exit_exec"], t["mark_exit"], "bid IV on the long leg, ask IV on the short")
+            self.assertLess(t["ret_exit_exec"], t["ret_exit"]); self.assertLess(t["ret_close_exec"], t["ret_close"])
+            self.assertEqual(out["spread_return_at_stock_exit_executable"]["n"], 1)
+            chain = [row(100, 30), row(105, 32)]                        # no bid/ask IV: no executable mark, left out
+            (Path(d) / "TICK_2026-10-01.json").write_text(json.dumps(chain))
+            out = m.vertical_study([earlier, trade], Path(d), parsed, first)
+            self.assertIsNone(out["trades"][0]["ret_exit_exec"])
+            self.assertFalse(out["spread_return_at_stock_exit_executable"].get("n"))
+
 
 if __name__ == "__main__":
     unittest.main()

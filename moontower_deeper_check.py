@@ -367,24 +367,42 @@ def vertical_study(trades, chains_dir: Path, parsed, first) -> Dict[str, Any]:
             continue
         leg, lg, sh = v["leg"], v["long"], v["short"]
         iv_l = (lg.get(f"{leg}_mid_iv") or 0) / 100; iv_s = (sh.get(f"{leg}_mid_iv") or iv_l * 100) / 100
+        # executable exit: sell the long leg at its bid IV, buy the short back at its ask IV (the prior close's
+        # quotes, the widest of the day: no intraday option quotes exist, so this is the honest side, not a fill)
+        iv_lb = (lg.get(f"{leg}_bid_iv") or 0) / 100; iv_sa = (sh.get(f"{leg}_ask_iv") or 0) / 100
+        exec_ok = iv_lb > 0 and iv_sa > 0
         t_years = max(0.0, ((v["dte"] or 1) - 1)) / 365
-        def mark(spot):
-            return bs(leg, spot, lg["strike"], t_years, iv_l) - bs(leg, spot, sh["strike"], t_years, iv_s)
+        def mark(spot, a=iv_l, b=iv_s):
+            return bs(leg, spot, lg["strike"], t_years, a) - bs(leg, spot, sh["strike"], t_years, b)
+        def mark_exec(spot):
+            return mark(spot, iv_lb, iv_sa) if exec_ok else None
         session = day_session(parsed, first, t["ticker"], t["session"])
         close = float(session[-1]["c"]) if session else None
         at_exit = mark(float(t["exit"]))
+        ex_exit = mark_exec(float(t["exit"]))
+        ex_close = mark_exec(close) if close else None
         rows.append({"ticker": t["ticker"], "session": t["session"], "side": t["side"], "debit": v["debit_ask"], "width": v["width"],
                      "mark_exit": round(at_exit, 3), "mark_close": round(mark(close), 3) if close else None,
                      "ret_exit": (at_exit - v["debit_ask"]) / v["debit_ask"], "ret_close": (mark(close) - v["debit_ask"]) / v["debit_ask"] if close else None,
+                     "mark_exit_exec": round(ex_exit, 3) if ex_exit is not None else None,
+                     "ret_exit_exec": (ex_exit - v["debit_ask"]) / v["debit_ask"] if ex_exit is not None else None,
+                     "ret_close_exec": (ex_close - v["debit_ask"]) / v["debit_ask"] if ex_close is not None else None,
                      "stock_r_net": t["r_net"], "stock_pnl_pct_net": t["pnl_pct_net"],
                      "spread_rr": round((v["width"] - v["debit_ask"]) / v["debit_ask"], 2), "fill": round(float(t["entry"]), 2)})
     cl = [r["session"] for r in rows]
     return {"n": len(rows), "trades": rows,
             "spread_return_at_stock_exit": stat([r["ret_exit"] for r in rows], cl),
             "spread_return_held_to_close": stat([r["ret_close"] for r in rows], cl),
+            "spread_return_at_stock_exit_executable": stat([r["ret_exit_exec"] for r in rows if r["ret_exit_exec"] is not None],
+                                                           [r["session"] for r in rows if r["ret_exit_exec"] is not None]),
+            "spread_return_held_to_close_executable": stat([r["ret_close_exec"] for r in rows if r["ret_close_exec"] is not None],
+                                                           [r["session"] for r in rows if r["ret_close_exec"] is not None]),
             "stock_r_net_same_trades": stat([r["stock_r_net"] for r in rows], cl),
             "stock_pnl_pct_same_trades": stat([r["stock_pnl_pct_net"] for r in rows], cl),
-            "note": "spread return = (Black–Scholes mark at the leg's own mid IV, one day of decay, minus the prior close's debit at ask/bid) ÷ debit; no intraday option quotes exist, so this is a model mark, not a fill"}
+            "note": "spread return = (Black–Scholes mark, one day of decay, minus the prior close's debit at ask/bid) ÷ debit. "
+                    "The mid rows mark both legs at their own mid IV; the executable rows sell the long leg at its bid IV and buy the "
+                    "short back at its ask IV, from the same end-of-day quotes (the day's widest). No intraday option quotes exist, "
+                    "so both are model marks, not fills"}
 
 
 # ── main ──────────────────────────────────────────────────────────────────────────────────────────
@@ -448,6 +466,7 @@ def main(argv=None) -> int:
     v = res["vertical"]
     print(f"\n== vertical ({v['n']} grade-A trades with a prior-close chain)")
     print(f"  spread at the stock's exit {fmt(v['spread_return_at_stock_exit'], 'x')}   held to the close {fmt(v['spread_return_held_to_close'], 'x')}   same trades in stock {fmt(v['stock_r_net_same_trades'])} / {fmt(v['stock_pnl_pct_same_trades'], '%')}")
+    print(f"  exit at bid/ask IV: at the stock's exit {fmt(v['spread_return_at_stock_exit_executable'], 'x')}   held to the close {fmt(v['spread_return_held_to_close_executable'], 'x')}")
     print(f"\nwrote {out}")
     return 0
 
