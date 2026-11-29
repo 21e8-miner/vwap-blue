@@ -5,7 +5,9 @@ adaptive bands and Kaufman Efficiency Ratio regime gates (**v1.7.0**).
 
 **Research scanner, no demonstrated edge**: replayed on sessions no rule was tuned on, its grade-A
 triggers lost money after costs on US equities and showed no edge on crypto
-([honest results](#honest-results)).
+([honest results](#honest-results)). On two years of 5-minute bars (500 sessions, 96 names, 7,370
+reclaims) grade A lost −0.11R ± 0.01 a trade after costs and −0.04R before them
+([stop on a variance clock](#does-the-stop-want-a-variance-clock-stop_clock_checkpy-two-years-of-alpaca-5m-bars)).
 
 ## Share / live demo
 
@@ -437,6 +439,36 @@ under the round trip's cost. Raw numbers:
 [`research/band_scaling_equity_2026-10-28.json`](research/band_scaling_equity_2026-10-28.json),
 [`research/band_scaling_crypto_2026-10-28.json`](research/band_scaling_crypto_2026-10-28.json).
 
+#### Does the stop want a variance clock? (`stop_clock_check.py`, two years of Alpaca 5m bars)
+
+Both stops put a buffer of 0.35 × ATR14 of the last 5-minute bars beyond blue (fades) or the extreme
+(reclaims). Under the U-shaped day above, ATR14 lags: at 09:35 its window is mostly quiet premarket bars,
+an hour later it still carries the open. The variant measures the buffer in variance time: the median
+true range for each 5-minute slot over the eight sessions the grade sees, today's level in units of that
+profile, and the noise of the next half hour at that level (one pre-registered rule, nothing tuned). It
+does what it says: against the engine's ATR it reads 1.55× at 09:30, 0.71× at midday and 1.58× into the
+close. Replayed paired on 96 names, Nov 4 2024 – Nov 2 2026 (500 sessions), grade ≥ B, decision time,
+next-bar fill + 2 bps, net of costs:
+
+| | base (engine v1.7.0) | variance-clock stop | clock − base, same ticker-session |
+|---|--:|--:|--:|
+| reclaims (grade A) | 7,370 · −0.112R ± 0.012 (gross −0.037R) · mirror −0.100R | 7,374 · −0.107R ± 0.012 | +0.005R ± 0.003 · +0.001% ± 0.002 |
+| fades (grade B) | 19,847 · −0.630R ± 0.041 (gross −0.182R) · mirror −0.614R | 19,850 · −0.535R ± 0.034 | +0.021R ± 0.026 · +0.001% ± 0.003 |
+| after the first hour | 2,732 · −0.084R ± 0.017 | 2,732 · −0.093R ± 0.017 | −0.009R ± 0.004 |
+
+- **Not adopted.** On the 27,068 ticker-sessions both arms traded the clock changed the result by
+  +0.001% ± 0.002 a trade. The unpaired means differ more (−0.49R → −0.42R) only because 149 trades the
+  base took and the clock did not had stops cents wide and summed to −1,820R. The buffer is a small part
+  of the stop (median risk ratio 1.00, q10–q90 0.87–1.37): for a reclaim the distance to the extreme
+  dominates, for a fade the distance to blue. After the first hour the tighter midday stop cost 0.009R.
+- **The engine's own verdict on two years.** Every class loses after costs, and every mirror loses about
+  as much as the trade (reclaims −0.112R vs −0.100R): the direction call carries nothing, the bracket and
+  the costs do the damage. Before the 0.08% round trip, reclaims are −0.04R and fades −0.18R. The universe
+  is today's desk list (load_universe), so names that left it over the two years are missing.
+
+Raw numbers: [`research/stop_clock_check_2026-11-29_alpaca_2y.json`](research/stop_clock_check_2026-11-29_alpaca_2y.json)
+(every trade in the git-ignored `data/backtests/stop_clock_trades_2026-11-29.json`).
+
 ### Moontower lens (2026-10-30)
 
 VWAP Blue reads the price consensus: where the volume traded (the anchors) and whether price is
@@ -517,7 +549,7 @@ on `research/replay_2026-10-30_v1.7.0.json`: Sep 30 – Oct 30, 1,364 classic tr
 | **Regime gate** | the prior session's universe-wide \|move\| ÷ implied move (median over names), sessions cut into terciles | **No decision-time gate.** Fades lost in every tercile (−0.29, −0.18, −0.30R); reclaims +0.06, −0.08, +0.09R. Only the *same* session's ratio, which you cannot know in the morning, separates (reclaims +0.27R on lively days, fades −0.43R on mid days). |
 | **Post-earnings gap, both ways** | gap trades on a name that reported today or yesterday, and any gap ≥ the implied move IV10 priced, as the engine's fade and as its mirror | Fresh off earnings: fade −0.49R ± 0.17 (21), mirror −0.06R. Gap ≥ implied move: fade **−0.42R ± 0.20 (87)**, mirror **+0.24R ± 0.46**, difference +0.66R with t 1.1, the mirror's variance is huge (Friday alone). Gaps smaller than the implied move: fade −0.23R, mirror −0.15R. A hypothesis for a "post-event continuation" mode, not a result. |
 | **Index-hedged R** | beta to SPY from ~60 sessions of closes (median 2.1 for these names), SPY's move from the fill bar's open to the exit bar's close taken out of each trade's net % | **Grade A's month was the index.** Raw +0.23R ± 0.24 on 30 trades becomes **−0.07R ± 0.20 hedged** (Δ −0.29, t −2.4): the shorts (+0.59R raw, +0.15R hedged) were short a falling tape. A+B unchanged overall (−0.11R either way); gap fades a little better hedged (−0.26 → −0.21R). The index was a third of each trade's \|P&L\| at the median. |
-| **The vertical, replayed** | 29 grade-A trades as the call/put vertical the page quotes (prior close's ask/bid; `data/moontower/chains/`, 2 credits each), marked by Black–Scholes at each leg's mid IV on the stock's exit and on the close | +0.11× ± 0.13 of the debit at the stock's exit, +0.20× ± 0.12 held to the close, against the same trades' +0.27R ± 0.23 in stock. A model mark (no intraday option prints), one month, 29 trades: the spread did not beat the stock and was not worse. |
+| **The vertical, replayed** | 29 grade-A trades as the call/put vertical the page quotes, bought at the prior close's ask/bid (`data/moontower/chains/`, 2 credits each), marked by Black–Scholes on the stock's exit and on the close: at each leg's mid IV, and at the side an exit trades on (long leg at its bid IV, short leg at its ask IV, from the same end-of-day quotes) | At mid: +0.11× ± 0.13 of the debit at the stock's exit, +0.20× ± 0.12 held to the close. **At the executable side: −0.02× ± 0.14 at the stock's exit, +0.07× ± 0.14 held to the close** (the exit's spread costs a median 0.10× of the debit), against the same trades' +0.27R ± 0.23 in stock. A model mark (no intraday option prints; the end-of-day market is the day's widest), one month, 29 trades: once the exit pays its spread, the vertical made nothing (the stock's +0.27R is not distinguishable from zero either). |
 
 The Buy Vol universe filter (item 5) is the `buy_vol_idea` lens above: Δ −0.02R. So of the six, one
 is a reading the desk now shows (stops in implied moves), one is a caution (hedged, this month's
@@ -684,6 +716,7 @@ evidence.py         # per-class record (n, net R, direction over mirror) from th
 md_target_check.py  # mdrev target rules + missing-RVOL gate, same bars and a 60-day holdout
 direction_check.py  # breakout vs fade at the gap states (first break, fakeout), paired, net of costs
 band_scaling_check.py  # |close - blue| and sigma by time since the open vs shuffled twins; variance ratios
+stop_clock_check.py    # the stop buffer on a variance clock (slot profile of true range), paired with the engine's
 honest.py           # cost-in-R and session-clustered standard errors (replay + ledger)
 ledger.py           # forward signal ledger: record → resolve → report (data/signals/, gitignored)
 tests/              # python3 -m unittest discover -s tests (engine parity needs node)
