@@ -888,7 +888,7 @@ function rfPaintScore(out) {
   const stat = s => !s.n ? '<span class="m">none yet</span>' : `${pc(s.mean)}${s.se == null ? "" : ` ± ${n(s.se)}`} · ${s.n} trade${s.n > 1 ? "s" : ""}, ${s.clusters} session${s.clusters > 1 ? "s" : ""} · ` +
     (s.verdict === "insufficient" ? `<b>too few to judge</b> (needs ${S.min_sessions} sessions)` : `<b>${s.verdict}</b>`);
   const rowsOut = out.filter(r => !r.skip), live = rowsOut.filter(r => !r.closed), past = rowsOut.filter(r => r.closed);
-  const read = r => r.blue == null ? '<td class="m">no reading</td><td class="m">—</td>'
+  const read = r => r.blue == null ? `<td class="m" title="Yahoo's premarket bars carry no volume, so there is no VWAP before 09:30">no VWAP${r.opened.slice(11) <= "09:35" ? " before the open" : ""}</td><td class="m">—</td>`
     : `<td>${r.entry >= r.blue ? "above" : "below"} ${n(r.blue)}${r.dist_std == null ? "" : ` <span class="m">${n(Math.abs(r.dist_std))}σ</span>`} · ${r.vwap} VWAP</td>` +
       `<td><span class="grade ${gradeCls(r.grade)}">${esc(r.grade || "–")}</span> ${esc(r.signal || "")}${r.desk_side && ["TRIGGER", "SETUP", "TAGGED"].includes(r.signal) ? " " + esc(r.desk_side) : ""}</td>`;
   const head = `<tr><th>Name</th><th>Side</th><th>Alert (ET)</th><th title="price in the alert">Quoted</th><th title="did the quoted price trade in the alert's 5m bar or the one before?">On tape</th><th title="open of the first 5m bar after the alert">Next bar</th><th title="how much worse (+) or better (−) the next bar was than the quoted price">Paid up</th><th title="price against blue when the alert went out">Blue then</th><th title="VWAP Blue's own row on the bars closed by then">Desk then</th>`;
