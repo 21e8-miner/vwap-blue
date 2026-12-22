@@ -10,7 +10,7 @@
       --g:#3dd68c; --r:#ff6b6b; --c:#2dd4bf; --a:#f0b429; --p:#0e131a;
       --blue:#3b82f6; --orange:#e08c3f; --vwap:#22c55e; --anchor:#e08c3f;
       --entry:#34d399; --stop:#f87171; --target:#e08c3f; --panel:#0c1118;
-      --band:rgba(59,130,246,.12);
+      --band:rgba(59,130,246,.12); --htb:#c084fc;
     }
     * { box-sizing: border-box; }
     body {
@@ -164,6 +164,15 @@
       margin-left:6px; font-size:10px; padding:2px 6px; border-radius:4px;
       border:1px solid var(--line); background:transparent; color:var(--m); cursor:pointer;
     }
+    #feedBox { display:none; flex-shrink:0; max-height:42vh; overflow:auto; border-bottom:1px solid var(--line); background:var(--p); padding:10px 14px; }
+    #feedBox.open { display:block; }
+    #feedBox .bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+    #feedPaste { flex:1; min-width:220px; height:34px; resize:none; background:var(--bg); color:var(--t); border:1px solid var(--line); border-radius:8px; padding:7px 10px; font:12px/1.4 inherit; }
+    #feedBox h3 { margin:12px 0 2px; font-size:.78rem; color:var(--htb); font-weight:600; }
+    #feedBox table { min-width:820px; }
+    #feedBox th { position:static; background:none; cursor:default; }
+    #feedBox td.say { white-space:normal; min-width:260px; max-width:520px; color:var(--m); font-size:.76rem; }
+    .htb { color:var(--htb); font-weight:700; }
     .paper-btn.open { border-color:var(--g); color:var(--g); }
   </style>
 </head>
@@ -190,9 +199,17 @@
     <input id="interval" type="number" value="45" min="15" max="300" title="live sec" />
     <button class="ghost" type="button" onclick="loadProviders()">Providers</button>
     <button class="ghost" type="button" onclick="loadCritique()">Method</button>
+    <button class="ghost" type="button" id="feedBtn" onclick="toggleFeed()">Hit the Bid</button>
   </header>
   <div id="meta">Click a row for dual-VWAP chart · Blueline engine · free multi-provider · research only</div>
   <div id="provBox"></div>
+  <section id="feedBox" aria-label="Hit the Bid feed">
+    <div class="bar">
+      <textarea id="feedPaste" aria-label="Paste the alert feed" placeholder="On the alert feed: select all, copy, then paste here"></textarea>
+      <span id="feedMsg" class="m" role="status"></span>
+    </div>
+    <div id="feedBody"></div>
+  </section>
   <details id="critBox" style="display:none">
     <summary>Best-of method · steelman / strawman</summary>
     <div class="crit">
@@ -396,9 +413,71 @@
       // a new scan: refresh the open chart too (its cache is that scan's row)
       if (m.asof && m.asof !== lastAsof) {
         lastAsof = m.asof;
-        if (selected) loadChart(selected, false);
+        loadFeed().then(() => { if (selected) loadChart(selected, false); });
       }
     }
+
+    // ── Hit the Bid: the feed you paste, beside the desk's own row for each name (rangefinder.py) ──
+    let FEED = { open: [], closed: [], today: [], names: [] };
+    async function loadFeed() {
+      try {
+        const res = await fetch('/api/rangefinder');
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.detail || res.statusText);
+        FEED = d; renderFeed(); render();
+      } catch (e) { $('feedMsg').innerHTML = '<span class="neg">' + esc(e.message || e) + '</span>'; }
+    }
+    function toggleFeed() {
+      const open = $('feedBox').classList.toggle('open');
+      if (open) { loadFeed(); $('feedPaste').focus(); }
+    }
+    async function pasteFeed(text) {
+      $('feedMsg').textContent = 'Reading…';
+      try {
+        const d = await postJson('/api/rangefinder/paste', { text });
+        FEED = d; renderFeed(); render();
+        const p = d.paste;
+        $('feedMsg').innerHTML = p.read || p.unread
+          ? `${p.new} new of ${p.read} alerts` + (p.unread ? ` · <span class="neg">${p.unread} could not be read</span>` : '')
+          : '<span class="neg">No alerts in that text. Copy the whole Alert Feed page.</span>';
+        if (selected) loadChart(selected, false);
+      } catch (e) { $('feedMsg').innerHTML = '<span class="neg">' + esc(e.message || e) + '</span>'; }
+    }
+    $('feedPaste').addEventListener('paste', e => {
+      e.preventDefault();
+      pasteFeed(e.clipboardData.getData('text/plain'));
+    });
+    const pct = x => x == null ? '—' : `<span class="${sgn(x)}">${x > 0 ? '+' : ''}${n(x)}%</span>`;
+    const clock = at => at ? esc(at.slice(5)) : '—';
+    function deskCells(d, side) {
+      if (!d) return '<td colspan="4" class="m">not in the last scan</td>';
+      if (d.error) return `<td colspan="4" class="note">${esc(d.error)}</td>`;
+      const over = d.price != null && d.blue != null ? d.price - d.blue : null;
+      const setup = ['TRIGGER', 'SETUP', 'TAGGED'].includes(d.signal);
+      const vs = side && setup && d.side ? (d.side === side ? ' <span class="pos">same side</span>' : ' <span class="neg">opposite side</span>') : '';
+      return `<td>${n(d.price)}${d.stale_bars ? ' <span class="neg">stale</span>' : ''}</td>` +
+        `<td class="bluec">${n(d.blue)}${over == null ? '' : ` <span class="m">${over >= 0 ? 'above' : 'below'}${d.dist_std == null ? '' : ' ' + n(Math.abs(d.dist_std)) + 'σ'}</span>`}</td>` +
+        `<td class="orangec">${n(d.orange)}</td>` +
+        `<td><span class="grade ${gradeCls(d.grade)}">${esc(d.grade || '–')}</span>${esc(d.signal || 'FLAT')}${setup ? ' ' + esc(d.side || '') : ''}${vs}</td>`;
+    }
+    function renderFeed() {
+      const F = FEED, tk = t => `<td class="tk">${esc(t.ticker)}${t.contract ? ` <span class="m">${esc(t.contract)}</span>` : ''}</td>`;
+      const side = t => t.contract ? '<span class="m">option</span>' : esc(t.side || 'not stated');
+      const deskHead = '<th>Price</th><th>Blue</th><th>Orange</th><th>Desk</th>';
+      let h = '';
+      if (F.open.length) h += '<h3>Open trades (no CLOSE pasted)</h3><table><tr><th>Name</th><th>Side</th><th>Opened</th><th>At</th><th>Stop</th><th>Target</th><th>Now</th>' + deskHead + '</tr>' +
+        F.open.map(t => `<tr data-tk="${esc(t.ticker)}">${tk(t)}<td>${side(t)}</td><td>${clock(t.opened)}</td><td>${n(t.entry)}</td><td class="neg">${n(t.stop)}</td><td class="orangec">${n(t.target)}</td><td>${pct(t.now_pct)}</td>${deskCells(t.desk, t.side)}</tr>`).join('') + '</table>';
+      if (F.today.length) h += '<h3>Today</h3><table><tr><th>Time</th><th>Alert</th><th>Name</th><th>At</th><th>Text</th>' + deskHead + '</tr>' +
+        F.today.map(a => `<tr${a.ticker ? ` data-tk="${esc(a.ticker)}"` : ''}><td>${esc(a.at.slice(11))}</td><td>${esc(a.kind)}</td>${a.ticker ? tk(a) : '<td class="m">all</td>'}<td>${n(a.price)}</td><td class="say">${a.pattern ? `<b>${esc(a.pattern)}</b> · ` : ''}${esc(a.text)}</td>${a.ticker ? deskCells(a.now, a.side) : '<td colspan="4"></td>'}</tr>`).join('') + '</table>';
+      if (F.closed.length) h += '<h3 title="The feed gives no sizes, so the legs are not averaged">Closed · each exit from the quoted open</h3><table><tr><th>Name</th><th>Side</th><th>Opened</th><th>At</th><th>Closed</th><th>Trims</th><th>Final exit</th></tr>' +
+        F.closed.map(t => { const last = t.legs[t.legs.length - 1], trims = t.legs.slice(0, -1);
+          return `<tr data-tk="${esc(t.ticker)}">${tk(t)}<td>${side(t)}</td><td>${clock(t.opened)}</td><td>${n(t.entry)}</td><td>${clock(t.closed)}</td><td>${trims.map(l => `${n(l.price)} ${pct(l.pct)}`).join(' · ') || '—'}</td><td>${n(last.price)} ${pct(last.pct)}</td></tr>`; }).join('') + '</table>';
+      $('feedBody').innerHTML = h || '<p class="m">Nothing pasted yet. Alerts you paste stay on this computer.</p>';
+      $('feedBody').querySelectorAll('tr[data-tk]').forEach(tr => { tr.onclick = () => selectTicker(tr.dataset.tk); });
+      $('feedBtn').textContent = 'Hit the Bid' + (F.open.length ? ` (${F.open.length} open)` : '');
+      if (F.last_paste) $('feedBox').title = `last new alert pasted ${F.last_paste.slice(0, 16).replace('T', ' ')} ET`;
+    }
+    const feedTrade = tk => FEED.open.find(t => t.ticker === tk && !t.contract) || null;   // a contract's levels are premiums
 
     async function postJson(url, body) {
       const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -547,7 +626,7 @@
         const mark = r.live_actionable ? ' ◆' : (r.actionable ? ' ●' : '');
         const paper = PAPER.get(r.ticker);
         const pmark = paper ? ' <span class="pos">P</span>' : '';
-        const cmark = r.conflict ? ' ⚠' : '';
+        const cmark = (r.conflict ? ' ⚠' : '') + (FEED.names.includes(r.ticker) ? ' <span class="htb" title="in the pasted Hit the Bid feed">HTB</span>' : '');
         const reg = r.regime || '—';
         const regCls = reg === 'chop' ? 'pos' : (reg === 'trend' ? 'neg' : 'm');
         const modeHint = r.setup_mode ? ` · ${r.setup_mode}` : '';
@@ -643,6 +722,7 @@
           <span><i style="background:var(--orange)"></i> orange anchor</span>
           <span><i style="background:rgba(59,130,246,.5);height:8px;width:14px;opacity:.5"></i> ±1σ band</span>
           <span><i style="background:#64748b;border-top:1px dashed #64748b;height:0"></i> prior close</span>
+          ${feedTrade(d.ticker) ? '<span><i style="background:var(--htb)"></i> Hit the Bid levels</span>' : ''}
           <span>◇ break · ▼/▲ trig · ● tag · ✕ stop</span>`;
         $('chStrategy').innerHTML = `
           <h3>STRATEGY · BLUELINE MEAN REVERSION</h3>
@@ -700,6 +780,9 @@
           lo = Math.min(lo, d.levels[k]); hi = Math.max(hi, d.levels[k]);
         }
       }
+      const htb = feedTrade(d.ticker);
+      const htbLevels = htb ? [['open', htb.entry], ['stop', htb.stop], ['target', htb.target]].filter(x => x[1] != null) : [];
+      for (const [, px] of htbLevels) { lo = Math.min(lo, px); hi = Math.max(hi, px); }
       const span = (hi - lo) || 1;
       lo -= span * 0.04; hi += span * 0.04;
 
@@ -804,6 +887,11 @@
       drawLevel(levels.entry, '#34d399', [2, 3]);
       drawLevel(levels.stop, '#f87171', [2, 3]);
       drawLevel(levels.target, '#e08c3f', [2, 3]);
+      for (const [k, px] of htbLevels) {
+        drawLevel(px, '#c084fc', [6, 4]);
+        ctx.fillStyle = '#c084fc'; ctx.font = '10px ui-monospace,monospace'; ctx.textAlign = 'left';
+        ctx.fillText(`HTB ${k} ${n(px)}`, pad.l + 4, yOf(px) - 3);
+      }
 
       // markers
       const mk = d.markers || {};

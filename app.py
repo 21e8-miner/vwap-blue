@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -27,6 +27,7 @@ from data import (
     rotation_score,
 )
 import ledger
+import rangefinder
 from engine import (
     DEFAULT_MAX_BAR_AGE_MIN, ENGINE_VERSION, analyze, apply_stale_guard, bar_age_min, build_chart_from_row,
 )
@@ -123,6 +124,19 @@ class LiveBody(BaseModel):
     mode: str = "hybrid"
     grade_min: str = "B"
     min_dvol: Optional[float] = None
+
+
+class PasteBody(BaseModel):
+    text: str = Field(max_length=2_000_000)
+
+
+def _feed_names() -> List[str]:
+    """Tickers from the pasted Hit the Bid feed; a problem with its file must never break a scan."""
+    try:
+        return rangefinder.names(rangefinder.load())
+    except Exception as e:
+        log.warning("pasted feed unreadable: %s", e)
+        return []
 
 
 def _grade_ok(grade: str, floor: str) -> bool:
@@ -232,9 +246,11 @@ def run_scan(
     if min_dvol is None:
         min_dvol = _live_cfg.get("min_dvol", _DEFAULT_MIN_DVOL)
 
+    feed_names = _feed_names()
+
     # daily bars only feed VWAP One's cross-check: without it they were half the scan's Yahoo requests
     bars, daily, bar_prov, live, quote_meta = batch_fetch(
-        tickers, force=force, mode=mode, with_daily=one_analyze is not None,
+        tickers + [t for t in feed_names if t not in tickers], force=force, mode=mode, with_daily=one_analyze is not None,
     )
 
     # Liquidity gate: drop thin-tape names before full engine work
@@ -291,6 +307,20 @@ def run_scan(
             ledger_new = ledger.record(by_ticker, version=APP_VERSION)
         except Exception as e:
             log.warning("ledger record failed: %s", e)
+
+    # Names only the pasted feed brought in are graded for its panel and chart. They come after the ledger and
+    # stay out of the table: someone else's picks must not enter the desk's list or its forward record.
+    for t in feed_names:
+        if t in by_ticker:
+            continue
+        qm = quote_meta.get(t) or {}
+        row = analyze(
+            t, bars.get(t), daily.get(t), live_price=live.get(t), bar_provider=bar_prov.get(t),
+            quote_provider=qm.get("provider"), quote_latency_ms=qm.get("latency_ms"),
+        )
+        apply_stale_guard(row, bar_age_min(bars.get(t)), MAX_BAR_AGE_MIN)
+        _apply_one_conflict(row, bars, daily, live, bar_prov, quote_meta)
+        by_ticker[t] = row
 
     # feed errors survive the filters (they grade "–"), so a desk whose feeds are down says so
     if actionable_only:
@@ -688,6 +718,37 @@ def ledger_resolve():
     """Resolve signals whose session has closed (fetches that session's bars)."""
     counts = ledger.resolve()
     return {"resolve": counts, "report": ledger.report()}
+
+
+def _fresh_rows() -> Dict[str, Dict[str, Any]]:
+    """The last scan's rows, or none once the scan is too old to call the desk's present reading."""
+    if not _last["ts"] or time.time() - _last["ts"] > 2 * int(_live_cfg["interval_sec"]) + 60:
+        return {}
+    return _last.get("by_ticker") or {}
+
+
+def _feed_view() -> Dict[str, Any]:
+    try:
+        return rangefinder.view(rangefinder.load(), _fresh_rows())
+    except (OSError, ValueError, KeyError) as e:
+        raise HTTPException(500, f"data/rangefinder/alerts.jsonl could not be read: {e}")
+
+
+@app.get("/api/rangefinder")
+def rangefinder_get():
+    """The pasted Hit the Bid feed as trades and today's alerts, each with the desk's row for that name."""
+    return _feed_view()
+
+
+@app.post("/api/rangefinder/paste")
+def rangefinder_paste(body: PasteBody):
+    try:
+        counts = rangefinder.ingest(body.text, row_for=_fresh_rows().get)
+    except (OSError, ValueError, KeyError) as e:
+        raise HTTPException(500, f"paste not stored: {e}")
+    if counts["new"] and _live_cfg.get("enabled"):
+        _live_wake.set()          # grade the new names now rather than at the next pass
+    return {"paste": counts, **_feed_view()}
 
 
 @app.get("/api/universe")

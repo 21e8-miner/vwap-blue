@@ -107,6 +107,22 @@ Env:
 - `VWAP_BLUE_MAX_BAR_AGE_MIN=15` — while the market is open, a TRIGGER on bars older than this is demoted to WATCH (STALE)
 - `VWAP_BLUE_LEDGER=0` — stop recording live grade-A triggers to `data/signals/`
 
+## Hit the Bid feed (local desk only)
+
+**Hit the Bid** in the header opens a panel that reads the alert feed you paste into it: on the Alert Feed page
+select all, copy, paste. `rangefinder.py` threads OPEN / COMMENT / TRIM / CLOSE into trades per stock or contract
+and shows each beside the desk's own row: price against blue, orange, grade, and whether a live setup is on the
+same side. Open stock trades draw their open, stop and target on the chart. Pasting again adds only what is new.
+
+- **You paste; the desk never opens the site.** Its [terms](https://www.stockmarketmedia.com/terms) bar scraping and
+  limit copies to personal, non-commercial use. Alerts stay in `data/rangefinder/` (gitignored) and the public demo
+  has no panel.
+- **No grade, edge, rank or ledger entry changes.** Names the scan would not have covered are graded for the panel
+  only, so the forward record stays the desk's own picks.
+- Same-day alerts keep the desk's reading at the paste (`desk`, `pasted_at`), not at the alert's own time.
+- The feed gives no sizes, so exits are listed and never averaged. A side the feed does not state shows as
+  *not stated*. An option's levels are premiums and are never drawn on the stock's chart.
+
 ## Thesis
 
 Gap extends away from **blue** (session VWAP, hlc3×volume). After K consecutive
