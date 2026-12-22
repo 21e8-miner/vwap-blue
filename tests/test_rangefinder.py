@@ -3,6 +3,9 @@ The pasted alert feed (rangefinder.py) and its place in the desk. The text below
 from the feed page, with placeholder names and wording: the real alerts are the publisher's and stay out of the repo.
 """
 
+import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -99,6 +102,36 @@ class TestStore(unittest.TestCase):
         with self.assertRaises(ValueError):
             rf.ingest(PAGE, NOW, path=self.path)
         self.assertEqual(self.path.read_text(), "{broken\n")
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class TestPagePort(unittest.TestCase):
+    """rangefinder.js reads the same text the same way."""
+
+    def test_the_page_reads_what_the_desk_reads(self):
+        root = Path(rf.__file__).resolve().parent
+        js = (f"const R=require({json.dumps(str(root / 'rangefinder.js'))});const t={json.dumps(PAGE)};"
+              "const p=R.parse(t),m=R.merge([],p),again=R.merge(m.alerts,p);"
+              "console.log(JSON.stringify({p,m,again:again.added,trades:R.trades(m.alerts),names:R.names(m.alerts,'2026-01-06')}))")
+        got = json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+        want = rf.parse(PAGE)
+        fields = ("kind", "at", "price", "ticker", "contract", "side", "target", "stop")
+        pick = lambda rows, ks: [[r[k] for k in ks] for r in rows]                      # noqa: E731
+        self.assertEqual(pick(got["p"]["alerts"], fields), pick(want["alerts"], fields))
+        self.assertEqual((got["p"]["unread"], got["m"]["added"], got["again"]), (0, 8, 0))
+        self.assertNotIn("text", got["m"]["alerts"][0])                                   # wording is not kept
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "a.jsonl"
+            rf.ingest(PAGE, NOW, path=path)
+            alerts = rf.load(path)
+        keys = ("ticker", "contract", "side", "entry", "opened", "stop", "target", "closed")
+        self.assertEqual(pick(got["trades"], keys), pick(rf.trades(alerts), keys))
+        self.assertEqual(got["names"], rf.names(alerts, NOW))
+
+    def test_both_public_copies_load_it(self):
+        root = Path(rf.__file__).resolve().parent
+        self.assertIn('<script src="rangefinder.js"></script>', (root / "index.html").read_text(encoding="utf-8"))
+        self.assertEqual((root / "rangefinder.js").read_bytes(), (root / "cf-pages" / "rangefinder.js").read_bytes())
 
 
 class TestDesk(unittest.TestCase):

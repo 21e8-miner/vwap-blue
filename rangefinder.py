@@ -4,8 +4,8 @@ Hit the Bid feed on the desk: a pasted alert feed, read next to blue and orange.
 You select the alert feed on rangefinder.stockmarketmedia.com, copy, and paste it into the desk. Nothing here
 opens that site: its terms (https://www.stockmarketmedia.com/terms, sections 6 and 7) bar scraping and data
 mining, and limit copies to personal, non-commercial use. So there is no fetcher, the alerts stay in
-data/rangefinder/ (gitignored), and the public Pages demo does not carry the panel. A feed the publisher
-permits (an API, or alert e-mails) can post the same text to /api/rangefinder/paste.
+data/rangefinder/ (gitignored). The public page has a filter for a feed each visitor pastes (rangefinder.js, a
+port of this parser) and ships no alerts. A feed the publisher permits (an API, or alert e-mails) can post the same text to /api/rangefinder/paste.
 
   parse(text)      alerts in page order, from the text a browser puts on the clipboard
   ingest(text)     parse, drop what is already stored, append the rest with the desk's reading at that moment

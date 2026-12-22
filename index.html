@@ -119,6 +119,11 @@
     #meta { padding: 7px 14px; color: var(--muted); font-family: var(--mono); font-size: 0.74rem; border-bottom: 1px solid var(--stroke); flex-shrink: 0; font-variant-numeric: tabular-nums; background: var(--panel); }
     #meta b { color: var(--ink); font-family: var(--display); font-size: 0.95rem; font-weight: 700; letter-spacing: 0; vertical-align: -1px; }
     #provBox { display: none; padding: 7px 14px; font-family: var(--mono); font-size: 0.74rem; color: var(--muted); border-bottom: 1px solid var(--stroke); flex-shrink: 0; background: var(--panel); }
+    #rfBox { display: none; padding: 9px 14px; border-bottom: 1px solid var(--stroke); flex-shrink: 0; background: var(--panel); gap: 10px; align-items: center; flex-wrap: wrap; font-size: 0.92rem; color: var(--ink2); }
+    #rfBox.open { display: flex; }
+    #rfPaste { flex: 1 1 260px; min-width: 0; height: 38px; resize: none; padding: 8px 10px; font: 0.8rem/1.4 var(--mono); color: var(--ink); background: var(--paper2); border: 1px solid var(--stroke2); border-radius: 4px; }
+    #rfPaste:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-dim); }
+    .rf { color: #7a4a86; font-weight: 700; font-size: 0.72rem; }
     #provBox b { color: var(--green-hot); font-weight: 700; }
     details { margin: 0; border-bottom: 1px solid var(--stroke); background: var(--panel); flex-shrink: 0; }
     details summary { cursor: pointer; padding: 9px 14px; color: var(--ink2); font-family: var(--display); font-weight: 700; font-size: 0.85rem; letter-spacing: 0.06em; text-transform: uppercase; }
@@ -234,6 +239,13 @@
       <option value="put_skew_high">25Δ put skew in its top quarter</option>
       <option value="call_skew_high">25Δ call skew in its top quarter</option>
     </select>
+    <select id="rf" autocomplete="off" title="Rangefinder: show only the names in a Hit the Bid alert feed you paste. The feed stays in this browser. Not affiliated with Rangefinder." aria-label="Rangefinder filter">
+      <option value="" selected>Rangefinder off</option>
+      <option value="feed">in today's feed or open</option>
+      <option value="open">open trades</option>
+      <option value="agree">open, desk setup on the same side</option>
+      <option value="paste">paste or clear feed…</option>
+    </select>
     <label class="chk"><input type="checkbox" id="actOnly" /> actionable</label>
     <button id="btn" onclick="scan()">Scan</button>
     <button class="live" id="liveBtn" type="button" onclick="toggleLive()">Live off</button>
@@ -269,6 +281,12 @@
     <a href="https://github.com/21e8-miner/vwap-blue/blob/main/research/replay_crypto_2026-10-22_365d_binance_v1.7.0.json" target="_blank" rel="noopener">crypto</a>
   </span></details></div>
   <div id="meta">Click a row for the dual-VWAP chart · ◆ live grade A · ● actionable · dimmed = stale bars</div>
+  <section id="rfBox" aria-label="Rangefinder feed">
+    <textarea id="rfPaste" aria-label="Paste your alert feed" placeholder="On your Hit the Bid alert feed: select all, copy, then paste here"></textarea>
+    <span id="rfMsg" role="status">Needs your own subscription. What you paste stays in this browser.</span>
+    <button class="ghost" type="button" onclick="rfClear()">Clear feed</button>
+    <button class="ghost" type="button" onclick="rfOpenBox(false)">Close</button>
+  </section>
   <div id="provBox"></div>
   <div id="desk">
     <div class="pane pane-list">
@@ -326,6 +344,7 @@
 
 <script src="engine.js"></script>
 <script src="contract.js"></script>
+<script src="rangefinder.js"></script>
 <script>
 /* ═══════════════════════════════════════════════════════════════
    VWAP Blue — static demo (GitHub Pages / Cloudflare Pages)
@@ -768,6 +787,60 @@ function loadProviders() {
   box.style.display = "block";
 }
 
+/* ── Rangefinder filter (rangefinder.js): only the names in the alert feed the visitor pasted ──
+   Picking a view replaces the grade and $vol floors (the names are the feed's choice), never a grade. */
+const RF = window.VWAPRangefinder;
+const rf = { alerts: [] };
+const rfMode = () => { const v = $("rf").value; return v === "paste" ? "" : v; };
+const rfTrade = tk => RF.openTrades(rf.alerts).find(t => t.ticker === tk && !t.contract) || null;   // a contract's levels are premiums
+function rfNames(mode) {
+  return mode === "feed" ? RF.names(rf.alerts, etDate(Date.now()))
+       : mode ? [...new Set(RF.openTrades(rf.alerts).filter(t => mode === "open" || !t.contract).map(t => t.ticker))] : [];
+}
+function rfPass(r, mode, names) {
+  if (!names.has(r.ticker)) return false;
+  if (mode !== "agree") return true;
+  const t = rfTrade(r.ticker);
+  return !!(t && t.side && r.side === t.side && ["TRIGGER", "SETUP", "TAGGED"].includes(r.signal));
+}
+function rfLoad() { try { const a = JSON.parse(localStorage.getItem("rf_feed_v1") || "[]"); if (Array.isArray(a)) rf.alerts = a; } catch {} }
+function rfSave() { try { localStorage.setItem("rf_feed_v1", JSON.stringify(rf.alerts)); return true; } catch { return false; } }
+function rfOpenBox(on) { $("rfBox").classList.toggle("open", on); if (on) $("rfPaste").focus(); }
+function rfRefresh() {                                                   // names the last scan never fetched need bars
+  const have = new Set(lastScan ? lastScan.all.map(r => r.ticker) : []);
+  if (!lastScan || rfNames(rfMode()).some(t => !have.has(t))) { if (scanning) rf.again = true; else scan(); }
+  if (lastScan) present();
+}
+function rfChanged() {
+  if ($("rf").value === "paste") { $("rf").value = rf.was || ""; rfOpenBox(true); return; }
+  rf.was = $("rf").value;
+  if (rf.was && !rf.alerts.length) rfOpenBox(true);
+  rfRefresh();
+}
+function rfPasted(text) {
+  const got = RF.parse(text);
+  if (!got.alerts.length) { $("rfMsg").textContent = "No alerts in that text. Copy the whole Alert Feed page."; return; }
+  const m = RF.merge(rf.alerts, got);
+  rf.alerts = m.alerts;
+  const kept = rfSave();
+  if (!rfMode()) { $("rf").value = "feed"; rf.was = "feed"; }
+  $("rfMsg").textContent = `${m.added} new of ${got.alerts.length} alerts` + (got.unread ? ` · ${got.unread} could not be read` : "") +
+    ` · ${RF.openTrades(rf.alerts).length} open` + (kept ? "" : " · not saved: this browser blocks storage");
+  rfRefresh();
+}
+function rfClear() {
+  rf.alerts = []; rf.was = ""; $("rf").value = "";
+  try { localStorage.removeItem("rf_feed_v1"); } catch {}
+  $("rfMsg").textContent = "Feed cleared from this browser.";
+  if (lastScan) present();
+}
+function rfMark(tk) {
+  if (!rf.names || !rf.names.has(tk)) return "";
+  const t = rfTrade(tk);
+  const tip = t ? `open ${t.side || "(side not stated)"} from ${n(t.entry)} · stop ${n(t.stop)} · target ${n(t.target)}` : "in your pasted feed";
+  return ` <span class="rf" title="Hit the Bid: ${esc(tip)}">HTB</span>`;
+}
+
 // ── scan / UI ────────────────────────────────────────────────
 document.querySelectorAll("th[data-k]").forEach(th => {
   th.onclick = () => {
@@ -814,7 +887,7 @@ function render() {
     const age = r.bar_age_min;
     return `<tr class="${cls}" data-tk="${tk}" title="${esc(r.note||"")}${r.ker!=null?` · KER ${r.ker}`:""}">
       <td class="edge">${r.edge??0}</td>
-      <td class="tk">${tk}${mark}</td>
+      <td class="tk">${tk}${mark}${rfMark(r.ticker)}</td>
       <td><span class="grade ${gradeCls(r.grade)}">${esc(r.grade||"–")}</span></td>
       <td><span class="badge ${esc(r.signal||"FLAT")}">${esc(r.signal||"FLAT")}</span></td>
       <td class="note" title="${esc(reg)}${r.setup_mode?"/"+esc(r.setup_mode):""} · KER ${r.ker??"—"} · adapt ${r.adapt_mult??"—"} · dev t½ ${r.half_life_min==null?"—":r.half_life_min>=999?"none":r.half_life_min+"m"}">${esc(r.note||"")}</td>
@@ -874,6 +947,7 @@ async function scan() {
   } finally {
     scanning = false;
     btn.disabled = false; btn.textContent = "Scan";
+    if (rf.again) { rf.again = false; rfRefresh(); }
   }
 }
 
@@ -882,6 +956,8 @@ async function runScan() {
   const max = +$("max").value || 16;
   let list = raw ? [...new Set(raw.split(/[,\s]+/).filter(Boolean).map(s => s.toUpperCase()))].slice(0, Math.max(max * 10, 80))
                  : UNIVERSE.slice(0, Math.min(UNIVERSE.length, Math.max(max * 10, 160)));
+  const own = new Set(list);
+  list = [...rfNames(rfMode()).filter(t => !own.has(t)), ...list];     // the filter's names first; they leave the board with it
   const minDvolM = parseFloat($("minDvol")?.value);
   const minDvol = Number.isFinite(minDvolM) && minDvolM > 0 ? minDvolM * 1e6 : 0;
   const t0 = performance.now();
@@ -899,20 +975,23 @@ async function runScan() {
 
   // liquidity gate (data.passes_volume_filter): crypto on 24h volume, against a quarter of the floor;
   // fetch errors stay so they can surface
+  const pool = list.filter(t => own.has(t));
   const dvol = new Map(list.map(t => [t, fetched.get(t).bars ? E.sessionDollarVolume(fetched.get(t).bars, t) : 0]));
-  let liquid = list.filter(t => !fetched.get(t).bars || !minDvol || dvol.get(t) >= E.dollarVolumeFloor(t, minDvol));
-  let volDrop = list.length - liquid.length;
+  let liquid = pool.filter(t => !fetched.get(t).bars || !minDvol || dvol.get(t) >= E.dollarVolumeFloor(t, minDvol));
+  let volDrop = pool.length - liquid.length;
   if (liquid.filter(t => fetched.get(t).bars).length < Math.max(8, max)) {
-    liquid = [...list].sort((a, b) => dvol.get(b) - dvol.get(a)).slice(0, Math.max(max * 4, 64));   // never an empty desk
-    volDrop = Math.max(0, list.length - liquid.length);
+    liquid = [...pool].sort((a, b) => dvol.get(b) - dvol.get(a)).slice(0, Math.max(max * 4, 64));   // never an empty desk
+    volDrop = Math.max(0, pool.length - liquid.length);
   }
 
   const nowMs = Date.now();
-  const all = liquid.map(t => {
+  const board = new Set(liquid);
+  const all = [...liquid, ...rfNames(rfMode()).filter(t => fetched.has(t) && !board.has(t))].map(t => {
     const f = fetched.get(t);
-    if (!f.bars) return { ticker: t, error: f.error, edge: 0, signal: "FLAT", grade: "–", dollar_vol: 0 };
+    if (!f.bars) return { ticker: t, rf_only: !board.has(t), error: f.error, edge: 0, signal: "FLAT", grade: "–", dollar_vol: 0 };
     const row = analyzeRow(t, f.bars, f.provider, nowMs);
     const dv = dvol.get(t);
+    row.rf_only = !board.has(t);
     row.dollar_vol = dv ? Math.round(dv) : 0;
     row.illiquid = minDvol > 0 && dv > 0 && dv < E.dollarVolumeFloor(t, minDvol);
     return row;
@@ -926,12 +1005,15 @@ async function runScan() {
 // Filters, rank and the table from the last scan: the actionable box, grade floor and row count apply at once.
 function present() {
   if (!lastScan) return;
-  const { all, list, liquid, volDrop, minDvol, secs, nowMs } = lastScan;
+  const { list, liquid, volDrop, minDvol, secs, nowMs } = lastScan;
+  const rfm = rfMode(), rfSet = new Set(rfNames(rfm));
+  rf.names = new Set(RF.names(rf.alerts, etDate(Date.now())));
+  const all = lastScan.all.filter(r => rfm ? rfPass(r, rfm, rfSet) : !r.rf_only);
   const max = +$("max").value || 16;
   const floor = $("gradeMin")?.value || "B";
   let shown = all;
   if ($("actOnly").checked) shown = shown.filter(r => r.actionable || r.live_actionable);
-  if (!["", "C", "–", "-"].includes(floor.toUpperCase())) shown = shown.filter(r => E.gradeOk(r.grade || "–", floor));
+  if (!rfm && !["", "C", "–", "-"].includes(floor.toUpperCase())) shown = shown.filter(r => E.gradeOk(r.grade || "–", floor));
   const rot = new Map(shown.map(r => [r, E.rotationScore(r)]));
   shown.sort((a, b) => (rot.get(b) - rot.get(a)) || ((b.edge||0) - (a.edge||0)) ||
     ((b.dollar_vol||0) - (a.dollar_vol||0)) || ((E.GRADE_RANK[b.grade] ?? -1) - (E.GRADE_RANK[a.grade] ?? -1)));
@@ -974,7 +1056,11 @@ function present() {
   rows = shown.slice(0, max);
   const actPool = all.filter(r => r.actionable || r.live_actionable).length;
   emptyHint = "";
-  if (!rows.length && $("actOnly").checked) {
+  if (!rows.length && rfm && !all.length) {
+    emptyHint = !rf.alerts.length ? "Paste your alert feed above to use the Rangefinder filter"
+      : !rfSet.size ? (rfm === "feed" ? "No alerts today and no open trades in the feed you pasted · paste it again to update" : "No open trades in the feed you pasted · paste it again to update")
+      : rfm === "agree" ? `The desk has no setup on the same side as your ${rfSet.size} open trade${rfSet.size > 1 ? "s" : ""}` : "Fetching the feed's names…";
+  } else if (!rows.length && $("actOnly").checked) {
     emptyHint = actPool
       ? `No actionable row at grade ≥ ${esc(floor)} (${actPool} actionable at a lower grade) · lower the grade floor or untick “actionable”`
       : `Nothing actionable in the ${all.length} names graded right now · untick “actionable” to see every setup`;
@@ -998,7 +1084,8 @@ function present() {
     ` · <b>${rows.filter(r=>r.live_actionable).length}</b> live · <b>${rows.filter(r=>/^L?A$/.test(r.grade||"")).length}</b> grade A` +
     (rows.some(r => r.stale_bars) ? ` · <span class="neg">stale ${rows.filter(r=>r.stale_bars).length}</span>` : "") +
     ` · <span title="regimes ${Object.entries(regimes).map(([k,v]) => `${esc(k)} ${v}`).join(", ") || "—"} · feeds ${esc(feeds.join(", ") || "—")} · scan ${secs.toFixed(1)}s">${esc(eq)}</span>` + (lastDay && eq !== "rth" ? ` (${esc(lastDay)})` : "") +
-    (errN ? ` · <span class="neg">${errN} feed errors</span>` : "") + lensNote +
+    (errN ? ` · <span class="neg">${errN} feed errors</span>` : "") +
+    (rfm ? ` · <span class="rf" title="the grade and $vol floors are off while this filter is on; grades are unchanged">Rangefinder: ${rfSet.size} names, all grades</span>` : "") + lensNote +
     ` · ${new Date(nowMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
   $("footProv").textContent = "proxies: " + (proxyBase().includes("workers.dev") ? "personal worker + public" : "custom + public");
   if ($("provBox").style.display === "block") { $("provBox").style.display = "none"; loadProviders(); }
@@ -1205,6 +1292,9 @@ function drawChart(d) {
     if (s[k]!=null && Number.isFinite(s[k])) { lo=Math.min(lo,s[k]); hi=Math.max(hi,s[k]); }
   }
   if (d.prior_close!=null) { lo=Math.min(lo,d.prior_close); hi=Math.max(hi,d.prior_close); }
+  const htb = rfTrade(d.ticker);
+  const htbLevels = htb ? [["open", htb.entry], ["stop", htb.stop], ["target", htb.target]].filter(x => x[1] != null) : [];
+  for (const [, v] of htbLevels) { lo=Math.min(lo,v); hi=Math.max(hi,v); }
   for (const k of ["entry","stop","target"]) if (d.levels?.[k]!=null) { lo=Math.min(lo,d.levels[k]); hi=Math.max(hi,d.levels[k]); }
   const span = (hi-lo)||1; lo-=span*0.04; hi+=span*0.04;
   const xOf = i => pad.l + (i/(series.length-1))*plotW;
@@ -1267,6 +1357,11 @@ function drawChart(d) {
     ctx.setLineDash([]);
   };
   lvl(d.levels?.entry,"#5c8a3c"); lvl(d.levels?.stop,"#c6432a"); lvl(d.levels?.target,"#d98a3a");
+  for (const [k, v] of htbLevels) {
+    lvl(v, "#7a4a86");
+    ctx.fillStyle = "#7a4a86"; ctx.font = '10px "Courier Prime", monospace'; ctx.textAlign = "left";
+    ctx.fillText(`HTB ${k} ${n(v)}`, pad.l + 4, yOf(v) - 3);
+  }
 
   const mk = d.markers||{};
   const mark = (rel, symb, color, dy) => {
@@ -1327,6 +1422,10 @@ document.addEventListener("keydown", e => {
   $("mtwKey").addEventListener("change", () => { try { localStorage.setItem("mtw_key", mtwKey()); } catch {} mtw.failedAt = 0; mtw.err = ""; present(); });
   $("mtw").value = "";                                                             // a reload never restores a lens (it would spend)
   $("mtw").addEventListener("change", lensChanged);
+  rfLoad();
+  $("rf").value = "";
+  $("rf").addEventListener("change", rfChanged);
+  $("rfPaste").addEventListener("paste", e => { e.preventDefault(); rfPasted(e.clipboardData.getData("text/plain")); });
   mtwLoadCache();
   chainLoad();
   spendLoad(); spendNote();
