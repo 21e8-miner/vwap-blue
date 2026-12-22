@@ -128,6 +128,56 @@ class TestPagePort(unittest.TestCase):
         self.assertEqual(pick(got["trades"], keys), pick(rf.trades(alerts), keys))
         self.assertEqual(got["names"], rf.names(alerts, NOW))
 
+    def run_js(self, body):
+        root = Path(rf.__file__).resolve().parent
+        js = f"const R=require({json.dumps(str(root / 'rangefinder.js'))}),E=require({json.dumps(str(root / 'engine.js'))});{body}"
+        return json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+
+    # two regular sessions of 5m bars (Jan 5 and 6 2026, EST), opens rising 0.1 a bar on the second day
+    BARS = """const bars=E.prepBars([5,6].flatMap(d=>Array.from({length:78},(_,i)=>{const o=d===5?100:100+i/10;
+      return {ts:Date.UTC(2026,0,d,14,30)+i*300000,o,h:o+.1,l:o-.1,c:o+.05,v:1000}})));
+      const T=(o)=>({ticker:'AAA',contract:null,side:'long',opened:'2026-01-06 10:02',entry:100.6,stop:null,target:null,
+        stop_at:null,target_at:null,legs:[],closed:null,...o});"""
+
+    def test_a_follower_fills_on_the_bar_after_the_alert(self):
+        got = self.run_js(self.BARS + """const t=T({closed:'2026-01-06 11:00',legs:[{kind:'CLOSE',at:'2026-01-06 11:00',price:102}]});
+          console.log(JSON.stringify([R.scoreTrade(t,bars,E),R.scoreTrade(t,bars.filter(b=>b.ts<Date.UTC(2026,0,6,15,0)||b.ts>=Date.UTC(2026,0,6,15,5)),E)]))""")
+        row = got[0]
+        self.assertAlmostEqual(row["fill"], 100.7)                      # 10:02 → the 10:05 bar's open
+        self.assertEqual((row["wait"], row["printed"], row["vwap"]), (3, True, "with"))
+        self.assertAlmostEqual(row["quoted"], (102 / 100.6 - 1) * 100 - 0.08)
+        self.assertAlmostEqual(row["followed"], (101.9 / 100.7 - 1) * 100 - 0.08)      # 11:00 → 11:05
+        # the bar the alert fell in had not closed, so taking it away changes nothing the desk read
+        self.assertEqual((row["blue"], row["grade"]), (got[1]["blue"], got[1]["grade"]))
+
+    def test_levels_count_from_when_they_were_stated(self):
+        got = self.run_js(self.BARS + """console.log(JSON.stringify([
+          R.scoreTrade(T({target:101,target_at:'2026-01-06 10:02',stop:100.5,stop_at:'2026-01-06 10:02'}),bars,E),
+          R.scoreTrade(T({side:'short',stop:101,stop_at:'2026-01-06 12:00'}),bars,E)]))""")
+        self.assertEqual((got[0]["target_hit"], got[0]["stop_hit"]), ("2026-01-06 10:15", None))
+        self.assertEqual(got[1]["stop_hit"], "2026-01-06 12:05")
+
+    def test_what_cannot_be_scored_says_why(self):
+        got = self.run_js(self.BARS + """console.log(JSON.stringify([T({contract:'$1C exp 02Jan26'}),T({side:null}),T({opened:null}),
+          T({opened:'2025-12-01 10:00'}),T({opened:'2026-01-06 19:00'})].map(t=>R.scoreTrade(t,bars,E).skip)))""")
+        self.assertEqual(got, ["option: no option bars", "side not stated", "its OPEN was not pasted", "older than the bars",
+                               "no bar within 15 min of the alert"])
+
+    def test_the_statistics_are_honest_py(self):
+        import honest
+        xs = [(i * 37 % 11 - 4) / 3 for i in range(40)]
+        for groups in (1, 5, 10, 34):
+            sess = [str(i % groups) for i in range(40)]
+            got = self.run_js(f"console.log(JSON.stringify(R.clustered({json.dumps([dict(x=x, session=c) for x, c in zip(xs, sess)])},'x')))")
+            want = honest.clustered(xs, sess)
+            self.assertAlmostEqual(got["mean"], want["mean"], 4)
+            self.assertEqual(got["verdict"], honest.verdict(want))
+            if want["se"] is not None:
+                self.assertAlmostEqual(got["se"], want["se"], 4)
+        crit = self.run_js("console.log(JSON.stringify([10,21,35,61,90,400].map(R.tCritical)))")
+        for a, b in zip(crit, [honest.t_critical(g) for g in (10, 21, 35, 61, 90, 400)]):
+            self.assertAlmostEqual(a, b, 6)
+
     def test_both_public_copies_load_it(self):
         root = Path(rf.__file__).resolve().parent
         self.assertIn('<script src="rangefinder.js"></script>', (root / "index.html").read_text(encoding="utf-8"))
