@@ -819,8 +819,31 @@ function rfPass(r, mode, names) {
   const t = rfTrade(r.ticker);
   return !!(t && t.side && r.side === t.side && ["TRIGGER", "SETUP", "TAGGED"].includes(r.signal));
 }
-function rfLoad() { try { const a = JSON.parse(localStorage.getItem("rf_feed_v1") || "[]"); if (Array.isArray(a)) rf.alerts = a; } catch {} }
-function rfSave() { try { localStorage.setItem("rf_feed_v1", JSON.stringify(rf.alerts)); return true; } catch { return false; } }
+// Kept in IndexedDB: localStorage is ~5 MB for the whole github.io origin, and the Blueline page's bar caches can fill it.
+let rfDbOpen = null;
+function rfDb(mode, fn) {
+  rfDbOpen = rfDbOpen || new Promise((ok, no) => {
+    const q = indexedDB.open("vwap_blue_rf", 1);
+    q.onupgradeneeded = () => q.result.createObjectStore("kv");
+    q.onsuccess = () => ok(q.result);
+    q.onerror = () => no(q.error);
+  });
+  return rfDbOpen.then(db => new Promise((ok, no) => {
+    const tx = db.transaction("kv", mode), q = fn(tx.objectStore("kv"));
+    tx.oncomplete = () => ok(q.result);
+    tx.onerror = tx.onabort = () => no(tx.error);
+  }));
+}
+const rfGet = k => rfDb("readonly", s => s.get(k)).catch(() => undefined);
+const rfPut = (k, v) => rfDb("readwrite", s => s.put(v, k)).then(() => true, () => false);
+async function rfLoad() {
+  let a = await rfGet("feed");
+  if (!a) {                                                               // the first release kept it in localStorage
+    try { a = JSON.parse(localStorage.getItem("rf_feed_v1") || "null"); } catch {}
+    if (Array.isArray(a) && await rfPut("feed", a)) try { localStorage.removeItem("rf_feed_v1"); localStorage.removeItem("rf_scores_v1"); } catch {}
+  }
+  if (Array.isArray(a) && !rf.touched) { rf.alerts = a; if (lastScan) present(); }
+}
 function rfOpenBox(on) { $("rfBox").classList.toggle("open", on); if (on) $("rfPaste").focus(); }
 function rfRefresh() {                                                   // names the last scan never fetched need bars
   const have = new Set(lastScan ? lastScan.all.map(r => r.ticker) : []);
@@ -834,19 +857,22 @@ function rfChanged() {
   if (rf.was && !rf.alerts.length) rfOpenBox(true);
   rfRefresh();
 }
-function rfPasted(text) {
+async function rfPasted(text) {
+  await rf.ready;
   const got = RF.parse(text);
   if (!got.alerts.length) { $("rfMsg").textContent = "No alerts in that text. Copy the whole Alert Feed page."; return; }
   const m = RF.merge(rf.alerts, got);
   rf.alerts = m.alerts;
-  const kept = rfSave();
+  rf.touched = true;
+  const kept = await rfPut("feed", rf.alerts);
   if (!rfMode()) { $("rf").value = "feed"; rf.was = "feed"; }
   $("rfMsg").textContent = `${m.added} new of ${got.alerts.length} alerts` + (got.unread ? ` · ${got.unread} could not be read` : "") +
-    ` · ${RF.openTrades(rf.alerts).length} open` + (kept ? "" : " · not saved: this browser blocks storage");
+    ` · ${RF.openTrades(rf.alerts).length} open` + (kept ? "" : " · not saved: this browser refused to store it");
   rfRefresh();
 }
 function rfClear() {
-  rf.alerts = []; rf.was = ""; $("rf").value = "";
+  rf.alerts = []; rf.touched = true; rf.was = ""; $("rf").value = "";
+  rfDb("readwrite", s => s.clear()).catch(() => {});
   try { localStorage.removeItem("rf_feed_v1"); localStorage.removeItem("rf_scores_v1"); } catch {}
   $("rfScore").classList.remove("open");
   $("rfMsg").textContent = "Feed cleared from this browser.";
@@ -855,14 +881,15 @@ function rfClear() {
 /* The scorecard (rangefinder.js scoreTrade): every stock trade in the pasted feed on Yahoo's 5m bars. Closed
    trades are kept once scored, so the record outlives the ~60 days of 5m bars Yahoo serves. */
 const SCORE_DAYS = 59;
-function rfScores() { try { const s = JSON.parse(localStorage.getItem("rf_scores_v1") || "{}"); return s.engine === E.VERSION ? s.rows || {} : {}; } catch { return {}; } }
+async function rfScores() { const s = await rfGet("scores"); return s && s.engine === E.VERSION ? s.rows || {} : {}; }
 async function rfScorecard() {
   $("rfScore").classList.add("open");
+  await rf.ready;
   if (!rf.alerts.length) { $("rfScoreMsg").textContent = ""; $("rfScoreBody").innerHTML = '<p class="fine">Paste your alert feed first. For more trades, press Load More on the feed a few times before you copy it.</p>'; rfOpenBox(true); return; }
   if (rf.scoring) return;
   rf.scoring = true;
   try {
-    const saved = rfScores(), ts = RF.trades(rf.alerts), bars = new Map();
+    const saved = await rfScores(), ts = RF.trades(rf.alerts), bars = new Map();
     const need = [...new Set(ts.filter(t => !t.contract && t.opened && t.side && !saved[RF.tradeKey(t)]).map(t => t.ticker))];
     let i = 0, done = 0;
     const worker = async () => {
@@ -876,7 +903,7 @@ async function rfScorecard() {
     const out = ts.map(t => saved[RF.tradeKey(t)] || RF.scoreTrade(t, bars.get(t.ticker), E));
     if (rf.alerts.length) {                                              // not cleared while the bars were loading
       const keep = Object.fromEntries(out.filter(r => !r.skip && r.closed).map(r => [r.key, r]));
-      try { localStorage.setItem("rf_scores_v1", JSON.stringify({ engine: E.VERSION, rows: { ...saved, ...keep } })); } catch {}
+      await rfPut("scores", { engine: E.VERSION, rows: { ...saved, ...keep } });
       rfPaintScore(out);
     }
     $("rfScoreMsg").textContent = "";
@@ -1491,7 +1518,7 @@ document.addEventListener("keydown", e => {
   $("mtwKey").addEventListener("change", () => { try { localStorage.setItem("mtw_key", mtwKey()); } catch {} mtw.failedAt = 0; mtw.err = ""; present(); });
   $("mtw").value = "";                                                             // a reload never restores a lens (it would spend)
   $("mtw").addEventListener("change", lensChanged);
-  rfLoad();
+  rf.ready = rfLoad();
   $("rf").value = "";
   $("rf").addEventListener("change", rfChanged);
   $("rfPaste").addEventListener("paste", e => { e.preventDefault(); rfPasted(e.clipboardData.getData("text/plain")); });
