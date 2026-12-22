@@ -123,6 +123,14 @@
     #rfBox.open { display: flex; }
     #rfPaste { flex: 1 1 260px; min-width: 0; height: 38px; resize: none; padding: 8px 10px; font: 0.8rem/1.4 var(--mono); color: var(--ink); background: var(--paper2); border: 1px solid var(--stroke2); border-radius: 4px; }
     #rfPaste:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-dim); }
+    #rfScore { display: none; padding: 10px 14px 12px; border-bottom: 1px solid var(--stroke); flex-shrink: 0; background: var(--panel); max-height: 46vh; overflow: auto; font-size: 0.95rem; color: var(--ink2); }
+    #rfScore.open { display: block; }
+    #rfScore .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    #rfScore .bar b { font-family: var(--display); color: var(--ink); margin-right: auto; }
+    #rfScore dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; margin: 8px 0; }
+    #rfScore dt { color: var(--ink); } #rfScore dd { margin: 0; font-family: var(--mono); font-size: 0.8rem; }
+    #rfScore th { position: static; cursor: default; }
+    #rfScore .fine { font-size: 0.86rem; color: var(--muted); max-width: 90ch; margin: 6px 0 0; }
     .rf { color: #7a4a86; font-weight: 700; font-size: 0.72rem; }
     #provBox b { color: var(--green-hot); font-weight: 700; }
     details { margin: 0; border-bottom: 1px solid var(--stroke); background: var(--panel); flex-shrink: 0; }
@@ -244,6 +252,7 @@
       <option value="feed">in today's feed or open</option>
       <option value="open">open trades</option>
       <option value="agree">open, desk setup on the same side</option>
+      <option value="score">scorecard…</option>
       <option value="paste">paste or clear feed…</option>
     </select>
     <label class="chk"><input type="checkbox" id="actOnly" /> actionable</label>
@@ -286,6 +295,13 @@
     <span id="rfMsg" role="status">Needs your own subscription. What you paste stays in this browser.</span>
     <button class="ghost" type="button" onclick="rfClear()">Clear feed</button>
     <button class="ghost" type="button" onclick="rfOpenBox(false)">Close</button>
+  </section>
+  <section id="rfScore" aria-label="Rangefinder scorecard">
+    <div class="bar"><b>Hit the Bid scorecard</b>
+      <span id="rfScoreMsg" role="status"></span>
+      <button class="ghost" type="button" onclick="rfScorecard()">Refresh</button>
+      <button class="ghost" type="button" onclick="$('rfScore').classList.remove('open')">Close</button></div>
+    <div id="rfScoreBody"></div>
   </section>
   <div id="provBox"></div>
   <div id="desk">
@@ -692,8 +708,8 @@ function parseYahoo(result) {
 // (ARB-USD is "ARbit", TON-USD "TON Token"). The desk's map: providers.YAHOO_CRYPTO_SYMBOLS.
 const YAHOO_SYMBOL = {"APT-USD":"APT21794-USD","ARB-USD":"ARB11841-USD","GRT-USD":"GRT6719-USD","IMX-USD":"IMX10603-USD","JUP-USD":"JUP29210-USD","PEPE-USD":"PEPE24478-USD","POL-USD":"POL28321-USD","STX-USD":"STX4847-USD","SUI-USD":"SUI20947-USD","TAO-USD":"TAO22974-USD","TON-USD":"GRAM-USD","UNI-USD":"UNI7083-USD"};
 
-async function fetchYahooBars(sym) {
-  const p2 = Math.floor(Date.now() / 1000), p1 = p2 - HISTORY_DAYS * 86400;
+async function fetchYahooBars(sym, days = HISTORY_DAYS) {
+  const p2 = Math.floor(Date.now() / 1000), p1 = p2 - days * 86400;
   const ysym = YAHOO_SYMBOL[sym.toUpperCase()] || sym;
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ysym)}` +
     `?interval=5m&period1=${p1}&period2=${p2}&includePrePost=true`;
@@ -791,7 +807,7 @@ function loadProviders() {
    Picking a view replaces the grade and $vol floors (the names are the feed's choice), never a grade. */
 const RF = window.VWAPRangefinder;
 const rf = { alerts: [] };
-const rfMode = () => { const v = $("rf").value; return v === "paste" ? "" : v; };
+const rfMode = () => { const v = $("rf").value; return v === "paste" || v === "score" ? "" : v; };
 const rfTrade = tk => RF.openTrades(rf.alerts).find(t => t.ticker === tk && !t.contract) || null;   // a contract's levels are premiums
 function rfNames(mode) {
   return mode === "feed" ? RF.names(rf.alerts, etDate(Date.now()))
@@ -812,6 +828,7 @@ function rfRefresh() {                                                   // name
   if (lastScan) present();
 }
 function rfChanged() {
+  if ($("rf").value === "score") { $("rf").value = rf.was || ""; rfScorecard(); return; }
   if ($("rf").value === "paste") { $("rf").value = rf.was || ""; rfOpenBox(true); return; }
   rf.was = $("rf").value;
   if (rf.was && !rf.alerts.length) rfOpenBox(true);
@@ -830,9 +847,61 @@ function rfPasted(text) {
 }
 function rfClear() {
   rf.alerts = []; rf.was = ""; $("rf").value = "";
-  try { localStorage.removeItem("rf_feed_v1"); } catch {}
+  try { localStorage.removeItem("rf_feed_v1"); localStorage.removeItem("rf_scores_v1"); } catch {}
+  $("rfScore").classList.remove("open");
   $("rfMsg").textContent = "Feed cleared from this browser.";
   if (lastScan) present();
+}
+/* The scorecard (rangefinder.js scoreTrade): every stock trade in the pasted feed on Yahoo's 5m bars. Closed
+   trades are kept once scored, so the record outlives the ~60 days of 5m bars Yahoo serves. */
+const SCORE_DAYS = 59;
+function rfScores() { try { const s = JSON.parse(localStorage.getItem("rf_scores_v1") || "{}"); return s.engine === E.VERSION ? s.rows || {} : {}; } catch { return {}; } }
+async function rfScorecard() {
+  $("rfScore").classList.add("open");
+  if (!rf.alerts.length) { $("rfScoreMsg").textContent = ""; $("rfScoreBody").innerHTML = '<p class="fine">Paste your alert feed first. For more trades, press Load More on the feed a few times before you copy it.</p>'; rfOpenBox(true); return; }
+  if (rf.scoring) return;
+  rf.scoring = true;
+  try {
+    const saved = rfScores(), ts = RF.trades(rf.alerts), bars = new Map();
+    const need = [...new Set(ts.filter(t => !t.contract && t.opened && t.side && !saved[RF.tradeKey(t)]).map(t => t.ticker))];
+    let i = 0, done = 0;
+    const worker = async () => {
+      while (i < need.length) {
+        const tk = need[i++];
+        try { bars.set(tk, (await fetchYahooBars(tk, SCORE_DAYS)).bars); } catch {}
+        $("rfScoreMsg").textContent = `Reading bars ${++done}/${need.length}…`;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, need.length) }, worker));
+    const out = ts.map(t => saved[RF.tradeKey(t)] || RF.scoreTrade(t, bars.get(t.ticker), E));
+    if (rf.alerts.length) {                                              // not cleared while the bars were loading
+      const keep = Object.fromEntries(out.filter(r => !r.skip && r.closed).map(r => [r.key, r]));
+      try { localStorage.setItem("rf_scores_v1", JSON.stringify({ engine: E.VERSION, rows: { ...saved, ...keep } })); } catch {}
+      rfPaintScore(out);
+    }
+    $("rfScoreMsg").textContent = "";
+  } catch (e) { $("rfScoreMsg").textContent = "Scorecard failed: " + (e && e.message || e); }
+  finally { rf.scoring = false; }
+}
+function rfPaintScore(out) {
+  const S = RF.summarize(out), pc = v => v == null ? "—" : `<span class="${sgn(v)}">${v > 0 ? "+" : ""}${n(v)}%</span>`;
+  const stat = s => !s.n ? '<span class="m">none yet</span>' : `${pc(s.mean)}${s.se == null ? "" : ` ± ${n(s.se)}`} · ${s.n} trade${s.n > 1 ? "s" : ""}, ${s.clusters} session${s.clusters > 1 ? "s" : ""} · ` +
+    (s.verdict === "insufficient" ? `<b>too few to judge</b> (needs ${S.min_sessions} sessions)` : `<b>${s.verdict}</b>`);
+  const rowsOut = out.filter(r => !r.skip), live = rowsOut.filter(r => !r.closed), past = rowsOut.filter(r => r.closed);
+  const read = r => r.blue == null ? '<td class="m">no reading</td><td class="m">—</td>'
+    : `<td>${r.entry >= r.blue ? "above" : "below"} ${n(r.blue)}${r.dist_std == null ? "" : ` <span class="m">${n(Math.abs(r.dist_std))}σ</span>`} · ${r.vwap} VWAP</td>` +
+      `<td><span class="grade ${gradeCls(r.grade)}">${esc(r.grade || "–")}</span> ${esc(r.signal || "")}${r.desk_side && ["TRIGGER", "SETUP", "TAGGED"].includes(r.signal) ? " " + esc(r.desk_side) : ""}</td>`;
+  const head = `<tr><th>Name</th><th>Side</th><th>Alert (ET)</th><th title="price in the alert">Quoted</th><th title="did the quoted price trade in the alert's 5m bar or the one before?">On tape</th><th title="open of the first 5m bar after the alert">Next bar</th><th title="how much worse (+) or better (−) the next bar was than the quoted price">Paid up</th><th title="price against blue when the alert went out">Blue then</th><th title="VWAP Blue's own row on the bars closed by then">Desk then</th>`;
+  const base = r => `<td class="tk">${esc(r.ticker)}</td><td>${esc(r.side)}</td><td>${esc(r.opened.slice(5))}</td><td>${n(r.entry)}</td><td>${r.printed == null ? "—" : r.printed ? "yes" : '<span class="neg">no</span>'}</td><td>${n(r.fill)}</td><td>${r.late > 0 ? "+" : ""}${n(r.late)}%</td>${read(r)}`;
+  let h = `<dl><dt>Following, next bar in and out</dt><dd>${stat(S.followed)}</dd><dt>At the feed's quoted prices</dt><dd>${stat(S.quoted)}</dd>` +
+    `<dt>Following, even split over exits</dt><dd>${stat(S.split)}</dd>` +
+    `<dt>Alerts with VWAP</dt><dd>${stat(S.with_vwap)}</dd><dt>Alerts against VWAP</dt><dd>${stat(S.against_vwap)}</dd>` +
+    `<dt>Quoted opens that traded</dt><dd>${S.printed} of ${S.audited}</dd></dl>`;
+  if (live.length) h += `<table>${head}<th>Now</th><th>Since the alert</th></tr>` + live.map(r => `<tr>${base(r)}<td>${pc(r.now)}</td><td>${[r.stop_hit && `<span class="neg">stop traded ${esc(r.stop_hit.slice(5))}</span>`, r.target_hit && `<span class="pos">target traded ${esc(r.target_hit.slice(5))}</span>`].filter(Boolean).join(" · ") || "no stop or target traded"}</td></tr>`).join("") + "</table>";
+  if (past.length) h += `<table>${head}<th>Quoted result</th><th>Followed</th></tr>` + past.map(r => `<tr>${base(r)}<td>${pc(r.quoted)}</td><td>${pc(r.followed)}</td></tr>`).join("") + "</table>";
+  const sk = Object.entries(S.skipped).map(([k, v]) => `${v} × ${esc(k)}`).join(" · ");
+  h += `<p class="fine">Closed trades run from the open to the final exit, after ${n(E.COST.equity * 100)}% round-trip cost. The feed gives no sizes, so "even split" assumes equal parts. Errors are clustered by session. Only the trades you pasted count.${sk ? ` Not scored: ${sk}.` : ""}</p>`;
+  $("rfScoreBody").innerHTML = h;
 }
 function rfMark(tk) {
   if (!rf.names || !rf.names.has(tk)) return "";

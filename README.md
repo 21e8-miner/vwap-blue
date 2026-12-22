@@ -119,6 +119,12 @@ same side. Open stock trades draw their open, stop and target on the chart. Past
 - **The public demo has a Rangefinder filter, and no alerts.** Each visitor pastes their own feed (`rangefinder.js`, a
   tested port); it stays in that browser, without the alerts' wording. The views are *in today's feed or open*, *open
   trades* and *open, desk setup on the same side*. While one is on, the grade and $ volume floors are off.
+- **Scorecard (public page).** Every pasted stock trade is checked on Yahoo's 5m bars: did the quoted price trade, what
+  did the next bar's open cost a follower, what did blue, orange and the grade say on the bars closed by the alert, and
+  the result to the final exit after costs. Errors are session-clustered and no verdict is given under 10 sessions
+  (`honest.py`'s rules). Open trades are flagged once their stated stop or target has traded. Options, trades with no
+  stated side and trades whose OPEN was not pasted are listed as not scored. Scored trades are kept in the browser
+  because Yahoo serves about 60 days of 5m bars.
 - **No grade, edge, rank or ledger entry changes.** Names the scan would not have covered are graded for the panel
   only, so the forward record stays the desk's own picks.
 - Same-day alerts keep the desk's reading at the paste (`desk`, `pasted_at`), not at the alert's own time.

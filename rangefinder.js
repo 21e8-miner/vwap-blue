@@ -104,15 +104,16 @@
       const k = `${a.ticker}|${a.contract || ""}`;
       let t = live.get(k);
       if (a.kind === "OPEN" || (!t && (a.kind === "TRIM" || a.kind === "CLOSE"))) {
-        t = { ticker: a.ticker, contract: a.contract, side: null, entry: null, opened: null, stop: null, target: null, closed: null };
+        t = { ticker: a.ticker, contract: a.contract, side: null, entry: null, opened: null, stop: null, target: null, stop_at: null, target_at: null, legs: [], closed: null };
         live.set(k, t); out.push(t);
         if (a.kind === "OPEN") { t.entry = a.price; t.opened = a.at; }
       }
       if (!t) continue;
       t.side = t.side || a.side;
-      if (a.stop !== null) t.stop = a.stop;
-      if (a.target !== null) t.target = a.target;
+      if (a.stop !== null) { t.stop = a.stop; t.stop_at = a.at; }
+      if (a.target !== null) { t.target = a.target; t.target_at = a.at; }
       t.last_at = a.at;
+      if (a.kind === "TRIM" || a.kind === "CLOSE") t.legs.push({ kind: a.kind, at: a.at, price: a.price });
       if (a.kind === "CLOSE") { t.closed = a.at; live.delete(k); }
     }
     return out.sort((x, y) => (x.last_at > y.last_at ? -1 : x.last_at < y.last_at ? 1 : 0));
@@ -124,5 +125,106 @@
     return [...new Set([...openTrades(alerts), ...now].map(x => x.ticker))].slice(0, MAX_NAMES);
   }
 
-  return { parse, merge, trades, openTrades, names };
+  /* ── scorecard: each stock trade against real 5-minute bars ──────────────────────────────────
+     Alerts are stamped to the minute, so a follower's price is the open of the first bar that starts after
+     that minute (1 to 5 minutes later). The desk's reading uses only bars that had closed by the alert. */
+  const BAR_MIN = 5, MAX_WAIT_MIN = 15, READ_DAYS = 14;
+  const clock = at => [at.slice(0, 10), +at.slice(11, 13) * 60 + +at.slice(14, 16)];
+
+  function fillAfter(bars, at) {
+    const [day, m] = clock(at);
+    const i = bars.findIndex(b => b.d > day || (b.d === day && b.mins > m));
+    if (i < 0 || bars[i].d !== day || bars[i].mins - m > MAX_WAIT_MIN) return null;
+    const wait = bars[i].mins - m;
+    return { i, price: bars[i].o, wait, ms: bars[i].ts - wait * 60000 };
+  }
+
+  // did the quoted price trade in the bar holding the alert, or the bar before it? null when neither exists
+  function printed(bars, at, price) {
+    const [day, m] = clock(at);
+    const near = bars.filter(b => b.d === day && b.mins <= m && b.mins > m - 2 * BAR_MIN);
+    if (!near.length || price == null) return null;
+    return near.some(b => b.l - 0.005 <= price && price <= b.h + 0.005);
+  }
+
+  const move = (side, from, to) => (side === "short" ? -1 : 1) * (to / from - 1) * 100;
+  const tradeKey = t => [t.ticker, t.opened, t.entry, t.side, ...t.legs.map(l => `${l.at}@${l.price}`)].join("|");
+
+  // one trade; `skip` says why it cannot be scored
+  function scoreTrade(t, bars, E) {
+    const row = { key: tradeKey(t), ticker: t.ticker, side: t.side, opened: t.opened, entry: t.entry, closed: t.closed };
+    const no = why => ({ ...row, skip: why });
+    if (t.contract) return no("option: no option bars");
+    if (!t.opened || t.entry == null) return no("its OPEN was not pasted");
+    if (!t.side) return no("side not stated");
+    if (!bars || !bars.length) return no("no bars");
+    if (bars[0].d > t.opened.slice(0, 10)) return no("older than the bars");
+    const f = fillAfter(bars, t.opened);
+    if (!f) return no("no bar within 15 min of the alert");
+    const seen = bars.filter(b => b.ts + BAR_MIN * 60000 <= f.ms && b.ts >= f.ms - READ_DAYS * 86400000);
+    const a = E.analyze(t.ticker, seen, { nowMs: f.ms });
+    const today = a.focus_day === t.opened.slice(0, 10);              // else blue is a past session's
+    const blue = !a.error && today && a.blue != null ? a.blue : null;
+    Object.assign(row, {
+      session: t.opened.slice(0, 10), printed: printed(bars, t.opened, t.entry), fill: f.price, wait: f.wait,
+      late: move(t.side, t.entry, f.price),                           // + = the follower paid up by this much
+      blue, orange: blue != null ? a.orange : null, dist_std: blue != null ? a.dist_std : null,
+      vwap: blue == null ? null : (t.entry >= blue) === (t.side === "long") ? "with" : "against",
+      grade: blue != null ? a.grade : null, signal: blue != null ? a.signal : null, desk_side: blue != null ? a.side : null,
+    });
+    const cost = E.COST[E.isCrypto(t.ticker) ? "crypto" : "equity"] * 100;
+    if (t.closed) {
+      const last = t.legs[t.legs.length - 1], x = fillAfter(bars, last.at);
+      if (last.price == null || !x) return no("no bar within 15 min of the close");
+      row.quoted = move(t.side, t.entry, last.price) - cost;
+      row.followed = move(t.side, f.price, x.price) - cost;
+      const outs = t.legs.map(l => (l.price == null ? null : fillAfter(bars, l.at)));
+      row.exits = outs.length;
+      row.split = outs.every(Boolean) ? outs.reduce((s, o) => s + move(t.side, f.price, o.price), 0) / outs.length - cost : null;
+    } else {
+      const long = t.side === "long", px = bars[bars.length - 1].c;
+      const first = (at, hit) => { const g = at && fillAfter(bars, at); const b = g && bars.slice(g.i).find(hit); return b ? `${b.d} ${two(Math.floor(b.mins / 60))}:${two(b.mins % 60)}` : null; };
+      row.now = move(t.side, f.price, px); row.price = px;
+      row.stop_hit = t.stop == null ? null : first(t.stop_at, b => (long ? b.l <= t.stop : b.h >= t.stop));
+      row.target_hit = t.target == null ? null : first(t.target_at, b => (long ? b.h >= t.target : b.l <= t.target));
+    }
+    return row;
+  }
+
+  /* honest.py: mean with a session-clustered (CR1) error, and a verdict only from 10 sessions on */
+  const T975 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131, 2.120,
+    2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042];
+  function tCritical(clusters) {
+    const df = Math.max(1, clusters - 1);
+    if (df <= 30) return Math.max(2, T975[df - 1]);
+    const pts = [[30, 2.042], [40, 2.021], [60, 2.0], [120, 1.98], [Infinity, 1.96]];
+    const i = pts.findIndex(p => p[0] >= df), [lo, vlo] = pts[i - 1], [hi, vhi] = pts[i];
+    return Math.max(2, vlo + (1 / lo - 1 / df) / (1 / lo - 1 / hi) * (vhi - vlo));
+  }
+  const MIN_SESSIONS = 10;
+  function clustered(rows, field) {
+    const xs = rows.filter(r => r[field] != null), n = xs.length;
+    if (!n) return { n: 0, clusters: 0, mean: null, se: null, t: null, verdict: "insufficient" };
+    const mean = xs.reduce((s, r) => s + r[field], 0) / n, by = new Map();
+    for (const r of xs) by.set(r.session, (by.get(r.session) || 0) + r[field] - mean);
+    const g = by.size;
+    const se = g < 2 ? null : Math.sqrt(g / (g - 1) * [...by.values()].reduce((s, v) => s + v * v, 0)) / n;
+    const t = se > 0 ? mean / se : null, crit = tCritical(g);
+    const verdict = t === null || g < MIN_SESSIONS ? "insufficient" : t >= crit ? "positive" : t <= -crit ? "negative" : "inconclusive";
+    return { n, clusters: g, mean, se, t, verdict };
+  }
+  function summarize(rows) {
+    const done = rows.filter(r => !r.skip && r.closed), skipped = {};
+    for (const r of rows) if (r.skip) skipped[r.skip] = (skipped[r.skip] || 0) + 1;
+    const audited = rows.filter(r => !r.skip && r.printed != null);
+    return {
+      quoted: clustered(done, "quoted"), followed: clustered(done, "followed"), split: clustered(done, "split"),
+      with_vwap: clustered(done.filter(r => r.vwap === "with"), "followed"),
+      against_vwap: clustered(done.filter(r => r.vwap === "against"), "followed"),
+      late: clustered(rows.filter(r => !r.skip), "late"),
+      printed: audited.filter(r => r.printed).length, audited: audited.length, skipped, min_sessions: MIN_SESSIONS,
+    };
+  }
+
+  return { parse, merge, trades, openTrades, names, scoreTrade, tradeKey, summarize, clustered, tCritical };
 });
