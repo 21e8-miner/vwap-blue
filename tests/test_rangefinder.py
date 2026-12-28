@@ -158,6 +158,22 @@ class TestPagePort(unittest.TestCase):
         # the bar the alert fell in had not closed, so taking it away changes nothing the desk read
         self.assertEqual((row["blue"], row["grade"]), (got[1]["blue"], got[1]["grade"]))
 
+    def test_one_minute_bars_set_the_fills_when_they_cover_the_trade(self):
+        got = self.run_js(self.BARS + """const fine=E.prepBars(Array.from({length:60},(_,i)=>({ts:Date.UTC(2026,0,6,15,0)+i*60000,o:200+i,h:201+i,l:190+i,c:200+i,v:9})));
+          const t=T({closed:'2026-01-06 10:04',legs:[{kind:'CLOSE',at:'2026-01-06 10:04',price:102}]});
+          const a=R.scoreTrade(t,bars,E,fine),b=R.scoreTrade(t,bars,E,fine.slice(0,4)),c={...a,key:'c',ticker:'ZZZ',followed:9};
+          console.log(JSON.stringify([a,b,R.summarize([a,c])]))""")
+        self.assertEqual((got[0]["res"], got[0]["fill"], got[0]["blue"]), (1, 203, got[1]["blue"]))
+        self.assertAlmostEqual(got[0]["worst"], (193 / 203 - 1) * 100)
+        self.assertEqual((got[1]["res"], got[1]["worst"]), (5, None))       # 1m bars stop short: 5m for both fills, one bar
+        self.assertEqual((got[2]["best"], got[2]["followed_rest"]["n"]), ("ZZZ", 1))
+        self.assertAlmostEqual(got[2]["followed_rest"]["mean"], got[0]["followed"])
+
+    def test_buy_it_is_a_long(self):
+        text = card("OPEN", "01/06/2026 | 9:28 AM @ 50", "buy it.")
+        self.assertEqual(rf.parse(text)["alerts"][0]["side"], "long")
+        self.assertEqual(self.run_js(f"console.log(JSON.stringify(R.parse({json.dumps(text)}).alerts[0].side))"), "long")
+
     def test_levels_count_from_when_they_were_stated(self):
         got = self.run_js(self.BARS + """console.log(JSON.stringify([
           R.scoreTrade(T({target:101,target_at:'2026-01-06 10:02',stop:100.5,stop_at:'2026-01-06 10:02'}),bars,E),

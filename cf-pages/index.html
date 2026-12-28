@@ -716,6 +716,14 @@ async function fetchYahooBars(sym, days = HISTORY_DAYS) {
   return { bars: parseYahoo(await fetchJson(url)), provider: "yahoo_chart" };
 }
 
+// 1m bars for one trade: Yahoo serves about the last 30 days, 7 at a time. null when out of reach
+async function fetchYahooFine(sym, from, to) {
+  const a = Date.parse(from + "T00:00:00Z") / 1000, b = Date.parse(to + "T00:00:00Z") / 1000 + 100000;
+  if (Date.now() / 1000 - a > 29 * 86400 || b - a > 7 * 86400) return null;
+  return parseYahoo(await fetchJson(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}` +
+    `?interval=1m&period1=${a}&period2=${Math.min(b, Math.floor(Date.now() / 1000))}&includePrePost=true`));
+}
+
 async function fetchBinanceBars(sym) {
   const base = sym.toUpperCase().replace("-USDT","").replace("-USD","") + "USDT";
   const raw = await fetchJson(`https://api.binance.com/api/v3/klines?symbol=${base}&interval=5m&limit=1000`);
@@ -881,7 +889,7 @@ function rfClear() {
 /* The scorecard (rangefinder.js scoreTrade): every stock trade in the pasted feed on Yahoo's 5m bars. Closed
    trades are kept once scored, so the record outlives the ~60 days of 5m bars Yahoo serves. */
 const SCORE_DAYS = 59;
-async function rfScores() { const s = await rfGet("scores"); return s && s.engine === E.VERSION ? s.rows || {} : {}; }
+async function rfScores() { const s = await rfGet("scores"); return s && s.engine === E.VERSION && s.v === 2 ? s.rows || {} : {}; }
 async function rfScorecard() {
   $("rfScore").classList.add("open");
   await rf.ready;
@@ -900,10 +908,20 @@ async function rfScorecard() {
       }
     };
     await Promise.all(Array.from({ length: Math.min(4, need.length) }, worker));
-    const out = ts.map(t => saved[RF.tradeKey(t)] || RF.scoreTrade(t, bars.get(t.ticker), E));
+    const fine = new Map(), jobs = ts.filter(t => bars.has(t.ticker) && !t.contract && t.opened && t.side && t.closed && !saved[RF.tradeKey(t)]);
+    i = done = 0;
+    await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, async () => {
+      while (i < jobs.length) {
+        const t = jobs[i++];
+        try { fine.set(t, await fetchYahooFine(t.ticker, t.opened.slice(0, 10), t.closed.slice(0, 10))); } catch {}
+        $("rfScoreMsg").textContent = `Reading 1-minute bars ${++done}/${jobs.length}…`;
+      }
+    }));
+    const out = ts.map(t => saved[RF.tradeKey(t)] || RF.scoreTrade(t, bars.get(t.ticker), E, fine.get(t)));
+    const old = Date.now() - 29 * 86400000;                              // a 5m score is final only once 1m bars are gone
     if (rf.alerts.length) {                                              // not cleared while the bars were loading
-      const keep = Object.fromEntries(out.filter(r => !r.skip && r.closed).map(r => [r.key, r]));
-      await rfPut("scores", { engine: E.VERSION, rows: { ...saved, ...keep } });
+      const keep = Object.fromEntries(out.filter(r => !r.skip && r.closed && (r.res === 1 || Date.parse(r.opened.slice(0, 10)) < old)).map(r => [r.key, r]));
+      await rfPut("scores", { engine: E.VERSION, v: 2, rows: { ...saved, ...keep } });
       rfPaintScore(out);
     }
     $("rfScoreMsg").textContent = "";
@@ -918,14 +936,14 @@ function rfPaintScore(out) {
   const read = r => r.blue == null ? `<td class="m" title="Yahoo's premarket bars carry no volume, so there is no VWAP before 09:30">no VWAP${r.opened.slice(11) <= "09:35" ? " before the open" : ""}</td><td class="m">—</td>`
     : `<td>${r.entry >= r.blue ? "above" : "below"} ${n(r.blue)}${r.dist_std == null ? "" : ` <span class="m">${n(Math.abs(r.dist_std))}σ</span>`} · ${r.vwap} VWAP</td>` +
       `<td><span class="grade ${gradeCls(r.grade)}">${esc(r.grade || "–")}</span> ${esc(r.signal || "")}${r.desk_side && ["TRIGGER", "SETUP", "TAGGED"].includes(r.signal) ? " " + esc(r.desk_side) : ""}</td>`;
-  const head = `<tr><th>Name</th><th>Side</th><th>Alert (ET)</th><th title="price in the alert">Quoted</th><th title="did the quoted price trade in the alert's 5m bar or the one before?">On tape</th><th title="open of the first 5m bar after the alert">Next bar</th><th title="how much worse (+) or better (−) the next bar was than the quoted price">Paid up</th><th title="price against blue when the alert went out">Blue then</th><th title="VWAP Blue's own row on the bars closed by then">Desk then</th>`;
-  const base = r => `<td class="tk">${esc(r.ticker)}</td><td>${esc(r.side)}</td><td>${esc(r.opened.slice(5))}</td><td>${n(r.entry)}</td><td>${r.printed == null ? "—" : r.printed ? "yes" : '<span class="neg">no</span>'}</td><td>${n(r.fill)}</td><td>${r.late > 0 ? "+" : ""}${n(r.late)}%</td>${read(r)}`;
+  const head = `<tr><th>Name</th><th>Side</th><th>Alert (ET)</th><th title="price in the alert">Quoted</th><th title="did the quoted price trade in the alert's 5m bar or the one before?">On tape</th><th title="open of the first bar after the alert: 1m where Yahoo has it, else 5m">Next bar</th><th title="how much worse (+) or better (−) the next bar was than the quoted price">Paid up</th><th title="price against blue when the alert went out">Blue then</th><th title="VWAP Blue's own row on the bars closed by then">Desk then</th>`;
+  const base = r => `<td class="tk">${esc(r.ticker)}</td><td>${esc(r.side)}</td><td>${esc(r.opened.slice(5))}</td><td>${n(r.entry)}</td><td>${r.printed == null ? "—" : r.printed ? "yes" : '<span class="neg">no</span>'}</td><td>${n(r.fill)} <span class="m">${r.res}m</span></td><td>${r.late > 0 ? "+" : ""}${n(r.late)}%</td>${read(r)}`;
   let h = `<dl><dt>Following, next bar in and out</dt><dd>${stat(S.followed)}</dd><dt>At the feed's quoted prices</dt><dd>${stat(S.quoted)}</dd>` +
-    `<dt>Following, even split over exits</dt><dd>${stat(S.split)}</dd>` +
+    `${S.best ? `<dt>Following, without the best (${esc(S.best)})</dt><dd>${stat(S.followed_rest)}</dd><dt>Quoted, without the best</dt><dd>${stat(S.quoted_rest)}</dd>` : ""}<dt>Following, even split over exits</dt><dd>${stat(S.split)}</dd>` +
     `<dt>Alerts with VWAP</dt><dd>${stat(S.with_vwap)}</dd><dt>Alerts against VWAP</dt><dd>${stat(S.against_vwap)}</dd>` +
     `<dt>Quoted opens that traded</dt><dd>${S.printed} of ${S.audited}</dd></dl>`;
   if (live.length) h += `<table>${head}<th>Now</th><th>Since the alert</th></tr>` + live.map(r => `<tr>${base(r)}<td>${pc(r.now)}</td><td>${[r.stop_hit && `<span class="neg">stop traded ${esc(r.stop_hit.slice(5))}</span>`, r.target_hit && `<span class="pos">target traded ${esc(r.target_hit.slice(5))}</span>`].filter(Boolean).join(" · ") || "no stop or target traded"}</td></tr>`).join("") + "</table>";
-  if (past.length) h += `<table>${head}<th>Quoted result</th><th>Followed</th></tr>` + past.map(r => `<tr>${base(r)}<td>${pc(r.quoted)}</td><td>${pc(r.followed)}</td></tr>`).join("") + "</table>";
+  if (past.length) h += `<table>${head}<th>Quoted result</th><th>Followed</th><th title="worst move against a follower between entry and final exit">Worst while held</th></tr>` + past.map(r => `<tr>${base(r)}<td>${pc(r.quoted)}</td><td>${pc(r.followed)}</td><td>${r.worst == null ? '<span class="m">same bar</span>' : pc(r.worst)}</td></tr>`).join("") + "</table>";
   const sk = Object.entries(S.skipped).map(([k, v]) => `${v} × ${esc(k)}`).join(" · ");
   h += `<p class="fine">Closed trades run from the open to the final exit, after ${n(E.COST.equity * 100)}% round-trip cost. The feed gives no sizes, so "even split" assumes equal parts. Errors are clustered by session. Only the trades you pasted count.${sk ? ` Not scored: ${sk}.` : ""}</p>`;
   $("rfScoreBody").innerHTML = h;
