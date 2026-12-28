@@ -44,6 +44,9 @@ READING = ("price", "blue", "orange", "dist_std", "side", "grade", "signal", "st
            "stale_bars", "error")
 
 
+SAYS_BUY = re.compile(r"\bbuy(?:ing)? it\b", re.I)
+
+
 def _num(s: Optional[str]) -> Optional[float]:
     return float(s.replace(",", "")) if s else None
 
@@ -95,6 +98,8 @@ def _card(kind: str, stamp: "re.Match[str]", body: List[str], sides: Dict[tuple,
     if a["ticker"] and not a["contract"]:
         said = SAYS_SIDE.search(a["text"]) if kind == "OPEN" else None
         a["side"] = sides.get((a["at"], a["ticker"])) or (said[1].lower() if said else None)
+        if not a["side"] and kind == "OPEN" and SAYS_BUY.search(a["text"]):
+            a["side"] = "long"
     return a
 
 

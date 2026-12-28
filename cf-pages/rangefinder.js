@@ -15,6 +15,7 @@
   const LEVEL = /^(Target|Stop)\s+\$?([\d,]*\.?\d+)$/i;
   const NOISE = /^(?:(?:advance|decline)?\s*changeValue%?|[+-]?[\d.,]+\s*%)$/i;
   const SAYS_SIDE = /\b(?:going|been|we're|we are|i'm|i am)\s+(long|short)\b/i;
+  const SAYS_BUY = /\bbuy(?:ing)? it\b/i;
   const QUOTE = ["Day", "Since open", "Result"];
   const MAX_NAMES = 40, MAX_STORED = 1000;
   const num = s => (s ? +s.replace(/,/g, "") : null);
@@ -63,6 +64,7 @@
     if (a.ticker && !a.contract) {
       const said = kind === "OPEN" ? SAYS_SIDE.exec(text) : null;
       a.side = sides[`${at}|${a.ticker}`] || (said ? said[1].toLowerCase() : null);
+      if (!a.side && kind === "OPEN" && SAYS_BUY.test(text)) a.side = "long";
     }
     a.key = [at, kind, a.ticker, a.contract, price, hash(text)].map(x => x ?? "").join("|");
     return a;
@@ -125,9 +127,9 @@
     return [...new Set([...openTrades(alerts), ...now].map(x => x.ticker))].slice(0, MAX_NAMES);
   }
 
-  /* ── scorecard: each stock trade against real 5-minute bars ──────────────────────────────────
+  /* ── scorecard: each stock trade against real bars ──────────────────────────────────
      Alerts are stamped to the minute, so a follower's price is the open of the first bar that starts after
-     that minute (1 to 5 minutes later). The desk's reading uses only bars that had closed by the alert. */
+     that minute: a minute later on 1-minute bars, up to 5 on 5-minute bars. The desk's reading uses only bars that had closed by the alert. */
   const BAR_MIN = 5, MAX_WAIT_MIN = 15, READ_DAYS = 14;
   const clock = at => [at.slice(0, 10), +at.slice(11, 13) * 60 + +at.slice(14, 16)];
 
@@ -150,8 +152,14 @@
   const move = (side, from, to) => (side === "short" ? -1 : 1) * (to / from - 1) * 100;
   const tradeKey = t => [t.ticker, t.opened, t.entry, t.side, ...t.legs.map(l => `${l.at}@${l.price}`)].join("|");
 
-  // one trade; `skip` says why it cannot be scored
-  function scoreTrade(t, bars, E) {
+  // worst move against the trade between a follower's two fills; null when both are on one bar
+  function worst(bars, from, to, side) {
+    const held = bars.slice(from.i, to.i);
+    return held.length ? Math.min(0, ...held.map(b => move(side, from.price, side === "short" ? b.h : b.l))) : null;
+  }
+
+  // one trade; `skip` says why it cannot be scored. `fine`: 1-minute bars, used for the fills when they cover them all
+  function scoreTrade(t, bars, E, fine) {
     const row = { key: tradeKey(t), ticker: t.ticker, side: t.side, opened: t.opened, entry: t.entry, closed: t.closed };
     const no = why => ({ ...row, skip: why });
     if (t.contract) return no("option: no option bars");
@@ -159,7 +167,11 @@
     if (!t.side) return no("side not stated");
     if (!bars || !bars.length) return no("no bars");
     if (bars[0].d > t.opened.slice(0, 10)) return no("older than the bars");
-    const f = fillAfter(bars, t.opened);
+    const ats = [t.opened, ...(t.closed ? t.legs.map(l => l.at) : [])];
+    const useFine = !!(fine && fine.length && ats.every(at => fillAfter(fine, at)));
+    const tape = useFine ? fine : bars;
+    row.res = useFine ? 1 : BAR_MIN;
+    const f = fillAfter(tape, t.opened);
     if (!f) return no("no bar within 15 min of the alert");
     const seen = bars.filter(b => b.ts + BAR_MIN * 60000 <= f.ms && b.ts >= f.ms - READ_DAYS * 86400000);
     const a = E.analyze(t.ticker, seen, { nowMs: f.ms });
@@ -174,11 +186,12 @@
     });
     const cost = E.COST[E.isCrypto(t.ticker) ? "crypto" : "equity"] * 100;
     if (t.closed) {
-      const last = t.legs[t.legs.length - 1], x = fillAfter(bars, last.at);
+      const last = t.legs[t.legs.length - 1], x = fillAfter(tape, last.at);
       if (last.price == null || !x) return no("no bar within 15 min of the close");
       row.quoted = move(t.side, t.entry, last.price) - cost;
       row.followed = move(t.side, f.price, x.price) - cost;
-      const outs = t.legs.map(l => (l.price == null ? null : fillAfter(bars, l.at)));
+      const outs = t.legs.map(l => (l.price == null ? null : fillAfter(tape, l.at)));
+      row.worst = worst(tape, f, x, t.side);
       row.exits = outs.length;
       row.split = outs.every(Boolean) ? outs.reduce((s, o) => s + move(t.side, f.price, o.price), 0) / outs.length - cost : null;
     } else {
@@ -217,7 +230,10 @@
     const done = rows.filter(r => !r.skip && r.closed), skipped = {};
     for (const r of rows) if (r.skip) skipped[r.skip] = (skipped[r.skip] || 0) + 1;
     const audited = rows.filter(r => !r.skip && r.printed != null);
+    const best = done.length > 1 ? done.reduce((a, b) => (b.followed > a.followed ? b : a)) : null;
+    const rest = done.filter(r => r !== best);
     return {
+      best: best && best.ticker, quoted_rest: clustered(best ? rest : [], "quoted"), followed_rest: clustered(best ? rest : [], "followed"),
       quoted: clustered(done, "quoted"), followed: clustered(done, "followed"), split: clustered(done, "split"),
       with_vwap: clustered(done.filter(r => r.vwap === "with"), "followed"),
       against_vwap: clustered(done.filter(r => r.vwap === "against"), "followed"),
