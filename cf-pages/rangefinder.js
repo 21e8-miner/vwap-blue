@@ -9,7 +9,7 @@
   "use strict";
 
   const STAMP = /^(\d{1,2})\/(\d{1,2})\/(\d{4})\s*\|\s*(\d{1,2}):(\d{2})\s*([AP])M(?:\s*@\s*\$?([\d,]*\.?\d+))?$/i;
-  const KIND = /^[A-Z][A-Z ]{1,19}$/;
+  const KIND = /^[A-Z][A-Z ]{1,19}$/i;      // the page draws labels in capitals; some copies keep "Close"
   const SYMBOL = /^[A-Z][A-Z0-9]{0,5}(?:[.\-][A-Z]{1,4})?$/;
   const CONTRACT = /^\$\d+(?:\.\d+)?[CP]\s+exp\s+\d{1,2}[A-Za-z]{3}\d{2}$/;
   const LEVEL = /^(Target|Stop)\s+\$?([\d,]*\.?\d+)$/i;
@@ -33,7 +33,7 @@
   function carouselSides(lines) {
     const out = {};
     for (let i = 0; i + 3 < lines.length; i++) {
-      if (lines[i] !== "LONG" && lines[i] !== "SHORT") continue;
+      if (!/^(long|short)$/i.test(lines[i])) continue;
       const m = STAMP.exec(`${lines[i + 2]} | ${lines[i + 1]}`);
       const at = m && when(...m.slice(1, 7));
       if (at) out[`${at}|${lines[i + 3]}`] = lines[i].toLowerCase();
@@ -76,7 +76,7 @@
     starts.forEach((i, n) => {
       const end = n + 1 < starts.length ? starts[n + 1] - 1 : lines.length;
       const m = STAMP.exec(lines[i]), at = when(...m.slice(1, 7));
-      const a = at && card(lines[i - 1], at, num(m[7]), lines.slice(i + 1, end), sides);
+      const a = at && card(lines[i - 1].toUpperCase(), at, num(m[7]), lines.slice(i + 1, end), sides);
       if (!a || (a.ticker === null && a.kind !== "COMMENT")) unread++;
       else alerts.push(a);
     });
