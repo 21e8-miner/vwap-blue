@@ -66,6 +66,14 @@ class TestParse(unittest.TestCase):
         self.assertEqual(rf.parse("not the feed"), {"alerts": [], "unread": 0})
 
 
+    def test_a_copy_that_keeps_the_labels_in_lower_case_reads_the_same(self):
+        soft = PAGE
+        for word in ("OPEN", "WATCH", "CLOSE", "TRIM", "COMMENT", "LONG"):
+            soft = soft.replace(f"{word}\n", f"{word.capitalize()}\n")
+        self.assertNotEqual(soft, PAGE)
+        self.assertEqual(rf.parse(soft), rf.parse(PAGE))
+
+
 class TestStore(unittest.TestCase):
 
     def setUp(self):
@@ -177,6 +185,11 @@ class TestPagePort(unittest.TestCase):
         crit = self.run_js("console.log(JSON.stringify([10,21,35,61,90,400].map(R.tCritical)))")
         for a, b in zip(crit, [honest.t_critical(g) for g in (10, 21, 35, 61, 90, 400)]):
             self.assertAlmostEqual(a, b, 6)
+
+    def test_lower_case_labels_read_the_same_on_the_page(self):
+        soft = PAGE.replace("OPEN\n", "Open\n").replace("CLOSE\n", "Close\n").replace("LONG\n", "Long\n").replace("TRIM\n", "Trim\n")
+        got = self.run_js(f"console.log(JSON.stringify([R.parse({json.dumps(PAGE)}),R.parse({json.dumps(soft)})]))")
+        self.assertEqual(got[0], got[1])
 
     def test_both_public_copies_load_it(self):
         root = Path(rf.__file__).resolve().parent

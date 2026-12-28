@@ -33,7 +33,7 @@ MAX_NAMES = 40
 _lock = threading.Lock()
 
 STAMP = re.compile(r"^(\d{1,2}/\d{1,2}/\d{4})\s*\|\s*(\d{1,2}:\d{2}\s*[AP]M)(?:\s*@\s*\$?([\d,]*\.?\d+))?$", re.I)
-KIND = re.compile(r"^[A-Z][A-Z ]{1,19}$")
+KIND = re.compile(r"^[A-Z][A-Z ]{1,19}$", re.I)      # the page draws labels in capitals; some copies keep "Close"
 SYMBOL = re.compile(r"^[A-Z][A-Z0-9]{0,5}(?:[.\-][A-Z]{1,4})?$")
 CONTRACT = re.compile(r"^\$(\d+(?:\.\d+)?)([CP])\s+exp\s+(\d{1,2}[A-Za-z]{3}\d{2})$")
 LEVEL = re.compile(r"^(Target|Stop)\s+\$?([\d,]*\.?\d+)$", re.I)
@@ -56,7 +56,7 @@ def _carousel_sides(lines: List[str]) -> Dict[tuple, str]:
     """The Today's Tickers cards state LONG or SHORT, which the chronological cards leave to their text."""
     out: Dict[tuple, str] = {}
     for i in range(len(lines) - 3):
-        if lines[i] in ("LONG", "SHORT"):
+        if lines[i].upper() in ("LONG", "SHORT"):
             try:
                 out[(_when(lines[i + 2], lines[i + 1]), lines[i + 3])] = lines[i].lower()
             except ValueError:
@@ -107,7 +107,7 @@ def parse(text: str) -> Dict[str, Any]:
     for n, i in enumerate(starts):
         end = starts[n + 1] - 1 if n + 1 < len(starts) else len(lines)
         try:
-            a = _card(lines[i - 1], STAMP.match(lines[i]), lines[i + 1:end], sides)
+            a = _card(lines[i - 1].upper(), STAMP.match(lines[i]), lines[i + 1:end], sides)
         except ValueError:           # an impossible date or time
             unread += 1
             continue
